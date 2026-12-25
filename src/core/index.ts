@@ -6,6 +6,7 @@ export * from "./timing.js";
 export * from "./remix.js";
 export * from "./sizes.js";
 export * from "./render.js";
+export * from "./mask.js";
 export * from "./fonts.js";
 export * from "./gif.js";
 export * from "./prepare.js";

@@ -22,3 +22,15 @@ document.createElement = ((tagName: string, options?: ElementCreationOptions) =>
 
 // loadPngBytes / data-URL fallback in encode
 (globalThis as unknown as { Image: typeof CanvasImage }).Image = CanvasImage;
+
+// jsdom's Blob has no arrayBuffer(); browsers and Node do.
+if (!Blob.prototype.arrayBuffer) {
+  Blob.prototype.arrayBuffer = function () {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(r.result as ArrayBuffer);
+      r.onerror = () => reject(r.error);
+      r.readAsArrayBuffer(this);
+    });
+  };
+}

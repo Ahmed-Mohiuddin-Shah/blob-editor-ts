@@ -3,6 +3,7 @@ export { PrintLayout, type PrintLayoutProps } from "./PrintLayout.js";
 export {
   DEFAULT_THEME,
   themeStyle,
+  accentStyle,
   resolveThemeMode,
   usePrefersDark,
   type EditorTheme,
@@ -15,3 +16,4 @@ export { AudioInspector, type AudioInspectorProps } from "./AudioInspector.js";
 export { EditorHeader, type EditorHeaderProps } from "./EditorHeader.js";
 export { ToolNav, type ToolNavProps, type ToolId } from "./ToolNav.js";
 export { ToolPanel, type ToolPanelProps } from "./ToolPanel.js";
+export { type AssetSource, type ResolveAsset } from "./assets.js";

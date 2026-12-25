@@ -7,6 +7,7 @@ import {
   type AudioTrack,
   type Background,
   type CompositionDocument,
+  type CropRect,
   type MediaKind,
   type MediaObject,
   type OutlineStyle,
@@ -291,4 +292,52 @@ export function setDuration(
 
 export function setFps(doc: CompositionDocument, fps: number): CompositionDocument {
   return { ...doc, fps: Math.max(1, fps) };
+}
+
+/** Every media and mask id in the document, once each, in object order. */
+export function collectAssetIds(doc: CompositionDocument): string[] {
+  const ids = new Set<string>();
+  for (const o of doc.objects) {
+    if (o.type !== "media") continue;
+    ids.add(o.asset_id);
+    if (o.mask_asset_id) ids.add(o.mask_asset_id);
+  }
+  return [...ids];
+}
+
+/** Swap local ids for stored ones after upload. Ids missing from `map` are left alone. */
+export function remapAssetIds(doc: CompositionDocument, map: Record<string, string>): CompositionDocument {
+  return {
+    ...doc,
+    objects: doc.objects.map((o) =>
+      o.type !== "media"
+        ? o
+        : {
+            ...o,
+            asset_id: map[o.asset_id] ?? o.asset_id,
+            mask_asset_id: o.mask_asset_id ? (map[o.mask_asset_id] ?? o.mask_asset_id) : null,
+          },
+    ),
+  };
+}
+
+/** Change the crop without moving the picture: the kept pixels stay where they are on the canvas. */
+export function updateCropInPlace(doc: CompositionDocument, id: string, crop: CropRect): CompositionDocument {
+  return mapObject(doc, id, (o) => {
+    if (o.type !== "media") throw new Error("crop only on media objects");
+    if (!o.crop) return { ...o, crop };
+    const t = o.transform;
+    const dx = (crop.x + crop.width / 2 - (o.crop.x + o.crop.width / 2)) * t.scale_x;
+    const dy = (crop.y + crop.height / 2 - (o.crop.y + o.crop.height / 2)) * t.scale_y;
+    const a = (t.rotation * Math.PI) / 180;
+    return {
+      ...o,
+      crop,
+      transform: {
+        ...t,
+        x: t.x + dx * Math.cos(a) - dy * Math.sin(a),
+        y: t.y + dx * Math.sin(a) + dy * Math.cos(a),
+      },
+    };
+  });
 }

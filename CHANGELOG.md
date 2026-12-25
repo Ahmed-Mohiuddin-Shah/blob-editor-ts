@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.5.0-rc.1
+
+### Fixed
+
+- Added images are no longer lost: `onExport` now gives you every file the design uses, in `assets`.
+- Reopening a design restores its cutouts and added images, through the new `resolveAsset` prop.
+- Cutouts stay in place when the image is cropped, and brush and shape tools work on rotated images.
+- Undo reverts brush strokes. A colour drag is one undo step.
+- Text sits in the same place in the editor and in the export. The sticker border shows in the editor.
+- Meme text always uses the bundled Anton font at the same height in browsers and on the server. Servers must register Anton with their canvas library; see the README.
+- Files that can't be opened, and saves that fail, show a message instead of an empty editor.
+- Works under React StrictMode.
+- `PrintLayout`: adding stickers keeps the layout, stickers load once, the page size button matches the loaded page, and stickers keep their proportions.
+
+### Added
+
+- `BlobEditor`: `resolveAsset`, `prepareAsset`, `layout="fill"`, `title`, `exportLabel`, `cancelLabel`, `onDirtyChange`.
+- `PrintLayout`: undo, keyboard move and delete, `title`, `exportLabel`, `cancelLabel`, `trayActions`, `onDirtyChange`.
+- `onExport` may return a promise. The button stays busy, and a rejection's message is shown in the editor.
+- Crop handles on the picture, and resize and rotate handles on every object.
+- `collectAssetIds` and `remapAssetIds` in core.
+
+### Changed
+
+- New look: flat surfaces, icons, and one layout for phones, tablets and desktops. The frosted glass style is gone for every host. `blocky` and the colour props still work.
+- `mask` in the export payload is now the plain cutout, the same size as the source image and without the border. Masks saved by older versions still open correctly. Prefer `assets`, which has one mask per image.
+- React 19 is required. `react-konva` 19 already needed it; the old peer range was wrong.
+- `require("blob-editor")` resolves on Node 22.12 or later. The package is still ES modules only.
+
 ## 0.4.1
 
 - **Encode duration:** sample only until source/keep ends (`maxDurationMs` is a trim cap, not a pad target). GIF budget frame-drops keep total delay (`delayCs` up to 655). ffmpeg `-t` is `frameCount / fps`.

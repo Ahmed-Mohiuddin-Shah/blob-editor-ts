@@ -1,3 +1,6 @@
+import type { ReactNode } from "react";
+import { ArrowLeft, Redo2, Undo2 } from "lucide-react";
+
 export interface EditorHeaderProps {
   onUndo: () => void;
   onRedo: () => void;
@@ -6,62 +9,41 @@ export interface EditorHeaderProps {
   onExport: () => void;
   onCancel?: () => void;
   exporting: boolean;
+  /** Shown beside the back button, e.g. the sticker's name or a name field. */
+  title?: ReactNode;
+  /** Extra controls before the main button. */
+  actions?: ReactNode;
+  exportLabel?: string;
+  cancelLabel?: string;
+  exportDisabled?: boolean;
 }
 
-/** Global chrome: cancel / undo / redo / export. */
-export function EditorHeader({
-  onUndo,
-  onRedo,
-  canUndo,
-  canRedo,
-  onExport,
-  onCancel,
-  exporting,
-}: EditorHeaderProps) {
+/** Back, title, undo, redo and the main action. */
+export function EditorHeader(p: EditorHeaderProps) {
   return (
-    <header className="blob-editor-header" role="banner">
-      {onCancel && (
-        <button
-          type="button"
-          className="blob-btn blob-btn-ghost"
-          onClick={onCancel}
-          style={{ minWidth: 44, minHeight: 44 }}
-          aria-label="Cancel"
-        >
-          Cancel
+    <div className="blob-editor-header">
+      {p.onCancel && (
+        <button type="button" className="blob-icon-btn" onClick={p.onCancel} aria-label={p.cancelLabel ?? "Back"}>
+          <ArrowLeft size={20} strokeWidth={1.75} aria-hidden />
         </button>
       )}
-      <button
-        type="button"
-        className="blob-btn"
-        disabled={!canUndo}
-        onClick={onUndo}
-        aria-label="Undo"
-        style={{ minWidth: 44, minHeight: 44 }}
-      >
-        Undo
+      <div className="blob-editor-title">{p.title}</div>
+      {p.actions}
+      <button type="button" className="blob-icon-btn" disabled={!p.canUndo} onClick={p.onUndo} aria-label="Undo">
+        <Undo2 size={20} strokeWidth={1.75} aria-hidden />
+      </button>
+      <button type="button" className="blob-icon-btn" disabled={!p.canRedo} onClick={p.onRedo} aria-label="Redo">
+        <Redo2 size={20} strokeWidth={1.75} aria-hidden />
       </button>
       <button
         type="button"
-        className="blob-btn"
-        disabled={!canRedo}
-        onClick={onRedo}
-        aria-label="Redo"
-        style={{ minWidth: 44, minHeight: 44 }}
+        className={`blob-btn blob-btn-primary${p.exporting ? " is-busy" : ""}`}
+        onClick={p.onExport}
+        disabled={p.exporting || p.exportDisabled}
+        aria-busy={p.exporting || undefined}
       >
-        Redo
+        {p.exportLabel ?? "Export"}
       </button>
-      <span className="blob-toolbar-spacer" />
-      <button
-        type="button"
-        className="blob-btn blob-btn-primary"
-        onClick={onExport}
-        disabled={exporting}
-        aria-busy={exporting}
-        style={{ minWidth: 44, minHeight: 44 }}
-      >
-        {exporting ? "Export…" : "Export"}
-      </button>
-    </header>
+    </div>
   );
 }

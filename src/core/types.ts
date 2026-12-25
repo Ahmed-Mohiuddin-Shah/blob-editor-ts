@@ -106,13 +106,31 @@ export interface CompositionDocument {
 
 export type ExportSizeKey = "chat" | "thumbnail" | "full";
 
+export type ExportAssetRole = "primary" | "overlay" | "mask";
+
+/** Original bytes behind one `asset_id` / `mask_asset_id` in the document. */
+export interface ExportAsset {
+  id: string;
+  blob: Blob;
+  kind: MediaKind;
+  role: ExportAssetRole;
+  width: number;
+  height: number;
+}
+
 export interface ExportPayload {
   document: CompositionDocument;
+  /**
+   * Every asset the document uses. Upload the ones you have not stored yet, then swap ids with
+   * `remapAssetIds`. Assets that came from `resolveAsset` keep the id you gave them.
+   */
+  assets: ExportAsset[];
   exports: {
     chat: Blob;
     thumbnail: Blob;
     full: Blob;
   };
+  /** First image's cutout mask. Prefer `assets`, which has every mask. */
   mask?: Blob;
   meta?: {
     background: Background;

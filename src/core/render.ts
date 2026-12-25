@@ -7,8 +7,9 @@ import {
   type TextObject,
 } from "./types.js";
 import { EXPORT_SIZES, type ExportSizeName } from "./sizes.js";
-import { MEME_FONT_STACK } from "./fonts.js";
+import { isMemeFont, MEME_FONT_BASELINE, MEME_FONT_STACK } from "./fonts.js";
 import { mapCompToSource } from "./timing.js";
+import { maskSourceRect } from "./mask.js";
 
 function makeCanvas(w: number, h: number): HTMLCanvasElement | OffscreenCanvas {
   if (typeof OffscreenCanvas !== "undefined") {
@@ -26,7 +27,7 @@ function get2d(c: HTMLCanvasElement | OffscreenCanvas): CanvasRenderingContext2D
   return ctx as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 }
 
-async function canvasToPngBlob(c: HTMLCanvasElement | OffscreenCanvas): Promise<Blob> {
+export async function canvasToPngBlob(c: HTMLCanvasElement | OffscreenCanvas): Promise<Blob> {
   if (typeof OffscreenCanvas !== "undefined" && c instanceof OffscreenCanvas) {
     return c.convertToBlob({ type: "image/png" });
   }
@@ -40,7 +41,7 @@ async function canvasToPngBlob(c: HTMLCanvasElement | OffscreenCanvas): Promise<
   });
 }
 
-function naturalSize(img: CanvasImageSource): { w: number; h: number } {
+export function naturalSize(img: CanvasImageSource): { w: number; h: number } {
   if ("naturalWidth" in img && (img as HTMLImageElement).naturalWidth) {
     return { w: (img as HTMLImageElement).naturalWidth, h: (img as HTMLImageElement).naturalHeight };
   }
@@ -64,49 +65,50 @@ function drawBackground(
   ctx.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
 }
 
-async function rasterizeMediaLayer(
+/**
+ * Crop + mask + sticker border for one media object. Stage, stills and encode all draw this.
+ * `pad` is the extra space on every side that the border needs.
+ */
+export function composeMediaLayer(
   obj: MediaObject,
   img: CanvasImageSource,
   mask: CanvasImageSource | null,
-): Promise<HTMLCanvasElement | OffscreenCanvas> {
-  const crop = obj.crop;
+): { canvas: HTMLCanvasElement | OffscreenCanvas; pad: number } {
   const nat = naturalSize(img);
-  const sw = crop?.width ?? nat.w;
-  const sh = crop?.height ?? nat.h;
-  const sx = crop?.x ?? 0;
-  const sy = crop?.y ?? 0;
+  const crop = obj.crop ?? { x: 0, y: 0, width: nat.w, height: nat.h };
+  const { width: sw, height: sh } = crop;
 
   const layer = makeCanvas(Math.max(1, Math.round(sw)), Math.max(1, Math.round(sh)));
   const lctx = get2d(layer);
-  lctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+  lctx.drawImage(img, crop.x, crop.y, sw, sh, 0, 0, sw, sh);
 
   if (mask) {
+    const m = maskSourceRect(naturalSize(mask), nat, obj.crop);
     lctx.globalCompositeOperation = "destination-in";
-    lctx.drawImage(mask, 0, 0, sw, sh);
+    lctx.drawImage(mask, m.x, m.y, m.width, m.height, 0, 0, sw, sh);
     lctx.globalCompositeOperation = "source-over";
   }
 
-  // ponytail: crude outline = dilated alpha fill under the layer
-  if (obj.outline && obj.outline.width > 0) {
-    const outlined = makeCanvas(layer.width, layer.height);
-    const octx = get2d(outlined);
-    octx.fillStyle = obj.outline.color;
-    const w = obj.outline.width;
-    for (let dy = -w; dy <= w; dy++) {
-      for (let dx = -w; dx <= w; dx++) {
-        if (dx * dx + dy * dy > w * w) continue;
-        octx.drawImage(layer as CanvasImageSource, dx, dy);
-      }
-    }
-    octx.globalCompositeOperation = "source-in";
-    octx.fillStyle = obj.outline.color;
-    octx.fillRect(0, 0, outlined.width, outlined.height);
-    octx.globalCompositeOperation = "source-over";
-    octx.drawImage(layer as CanvasImageSource, 0, 0);
-    return outlined;
-  }
+  const w = obj.outline?.width ?? 0;
+  if (!obj.outline || w <= 0) return { canvas: layer, pad: 0 };
 
-  return layer;
+  // Border = the layer stamped around rings, tinted, then the layer itself on top.
+  const pad = Math.ceil(w);
+  const outlined = makeCanvas(layer.width + pad * 2, layer.height + pad * 2);
+  const octx = get2d(outlined);
+  for (const radius of [w, (w * 2) / 3, w / 3]) {
+    const steps = Math.max(8, Math.ceil((2 * Math.PI * radius) / 1.5));
+    for (let i = 0; i < steps; i++) {
+      const a = (i / steps) * Math.PI * 2;
+      octx.drawImage(layer as CanvasImageSource, pad + Math.cos(a) * radius, pad + Math.sin(a) * radius);
+    }
+  }
+  octx.globalCompositeOperation = "source-in";
+  octx.fillStyle = obj.outline.color;
+  octx.fillRect(0, 0, outlined.width, outlined.height);
+  octx.globalCompositeOperation = "source-over";
+  octx.drawImage(layer as CanvasImageSource, pad, pad);
+  return { canvas: outlined, pad };
 }
 
 async function drawMedia(
@@ -135,7 +137,8 @@ async function drawMedia(
             res();
           };
           v.addEventListener("seeked", done);
-          setTimeout(done, 80);
+          // Only for media that never reports "seeked"; a short wait would draw the wrong frame.
+          setTimeout(done, 2000);
         });
       }
     }
@@ -151,14 +154,18 @@ async function drawMedia(
   const sw = crop?.width ?? nat.w;
   const sh = crop?.height ?? nat.h;
 
-  const layer = await rasterizeMediaLayer(obj, img, mask);
+  const { canvas: layer, pad } = composeMediaLayer(obj, img, mask);
 
   ctx.save();
   ctx.translate(obj.transform.x, obj.transform.y);
   ctx.rotate((obj.transform.rotation * Math.PI) / 180);
   ctx.scale(obj.transform.scale_x, obj.transform.scale_y);
-  ctx.drawImage(layer as CanvasImageSource, -sw / 2, -sh / 2);
+  ctx.drawImage(layer as CanvasImageSource, -sw / 2 - pad, -sh / 2 - pad);
   ctx.restore();
+}
+
+export function textFont(obj: TextObject): string {
+  return `${obj.font_size}px ${isMemeFont(obj.font) ? MEME_FONT_STACK : obj.font}`;
 }
 
 function drawText(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, obj: TextObject) {
@@ -166,20 +173,29 @@ function drawText(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContex
   ctx.translate(obj.transform.x, obj.transform.y);
   ctx.rotate((obj.transform.rotation * Math.PI) / 180);
   ctx.scale(obj.transform.scale_x, obj.transform.scale_y);
-  ctx.font = `${obj.font_size}px ${
-    obj.font === "Impact" || obj.font === "Anton" ? MEME_FONT_STACK : obj.font
-  }`;
+  drawTextContent(ctx, obj);
+  ctx.restore();
+}
+
+/** Text centred on the origin, before position/rotation/scale. The stage draws through this too. */
+export function drawTextContent(
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  obj: TextObject,
+) {
+  ctx.font = textFont(obj);
   ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
+  // Browsers and server canvases disagree on where "middle" is, so place Anton's baseline directly.
+  const meme = isMemeFont(obj.font);
+  ctx.textBaseline = meme ? "alphabetic" : "middle";
+  const y = meme ? obj.font_size * MEME_FONT_BASELINE : 0;
   if (obj.style.stroke_width > 0) {
     ctx.lineWidth = obj.style.stroke_width;
     ctx.strokeStyle = obj.style.stroke;
     ctx.lineJoin = "round";
-    ctx.strokeText(obj.text, 0, 0);
+    ctx.strokeText(obj.text, 0, y);
   }
   ctx.fillStyle = obj.style.fill;
-  ctx.fillText(obj.text, 0, 0);
-  ctx.restore();
+  ctx.fillText(obj.text, 0, y);
 }
 
 async function drawObject(
@@ -252,27 +268,20 @@ export async function renderSize(
   return scalePng(full, EXPORT_SIZES[size]);
 }
 
-/** Bake primary media alpha into a mask PNG when cutout/outline present. */
+/**
+ * The first media object's cutout mask as a PNG in source space, or null when it has none.
+ * White = keep, alpha carries the cut. The outline is not included; it lives in the document.
+ */
 export async function renderMaskBlob(
   doc: CompositionDocument,
   resolver: AssetResolver,
 ): Promise<Blob | null> {
   const media = doc.objects.find((o): o is MediaObject => o.type === "media");
-  if (!media || (!media.mask_asset_id && !media.outline)) return null;
-  const img = await resolveImage(resolver, media.asset_id);
-  if (!img) return null;
-  let mask: CanvasImageSource | null = null;
-  if (media.mask_asset_id) mask = await resolveImage(resolver, media.mask_asset_id);
-  const layer = await rasterizeMediaLayer(media, img, mask);
-  const m = makeCanvas(layer.width, layer.height);
-  const ctx = get2d(m);
-  ctx.drawImage(layer as CanvasImageSource, 0, 0);
-  const id = ctx.getImageData(0, 0, m.width, m.height);
-  const px = id.data;
-  for (let i = 0; i < px.length; i += 4) {
-    const a = px[i + 3];
-    px[i] = px[i + 1] = px[i + 2] = a;
-  }
-  ctx.putImageData(id, 0, 0);
+  if (!media?.mask_asset_id) return null;
+  const mask = await resolveImage(resolver, media.mask_asset_id);
+  if (!mask) return null;
+  const { w, h } = naturalSize(mask);
+  const m = makeCanvas(w, h);
+  get2d(m).drawImage(mask, 0, 0);
   return canvasToPngBlob(m);
 }
