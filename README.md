@@ -16,7 +16,7 @@ Companion Flutter package: [`blob_editor`](https://pub.dev/packages/blob_editor)
 
 ```bash
 npm install blob-editor
-# peer: react, react-dom >= 18
+# peer: react, react-dom >= 19
 # worker optional: gifenc, ffmpeg-static, pdf-lib
 # gif/video encode also needs bytesResolver + omggif (bundled)
 ```
@@ -25,23 +25,31 @@ npm install blob-editor
 
 ```tsx
 import { BlobEditor } from "blob-editor/react";
+import { remapAssetIds } from "blob-editor/core";
 import "blob-editor/react/blob-editor.css";
 
 <BlobEditor
-  // omit sourceAsset → file picker (image / gif / video)
-  primary="#f10ea0"
-  secondary="#e95214"
-  onPrimary="#fff"
-  onSecondary="#fff"
-  blocky={false}
-  themeMode="system"
+  // Leave out sourceAsset to show a file picker (image, GIF or video).
+  sourceAsset={file}
+  layout="fill"
+  title="Create sticker"
   onCancel={() => {}}
-  onExport={({ document, exports, mask, meta }) => {
-    // document = v2 Composition JSON
-    // exports.chat / thumbnail / full = still PNGs
-    // mask = baked cutout alpha when brush/polygon/outline used
-    // host uploads; server runs encodeComposition for gif/mp4
+  onExport={async ({ document, assets, exports }) => {
+    // Upload every file, then point the document at your own ids.
+    const ids: Record<string, string> = {};
+    for (const a of assets) ids[a.id] = await upload(a.blob);
+    await save(remapAssetIds(document, ids), exports.full);
   }}
+/>
+```
+
+To reopen a saved design, pass `document` and a `resolveAsset` that returns the file behind each id:
+
+```tsx
+<BlobEditor
+  document={saved}
+  resolveAsset={(id) => fetch(`/api/assets/${id}`).then((r) => (r.ok ? r.blob() : null))}
+  onExport={onExport}
 />
 ```
 
@@ -49,16 +57,36 @@ import "blob-editor/react/blob-editor.css";
 
 | Prop | Meaning |
 |------|---------|
-| `sourceAsset?` | URL / `File` / `Blob`. If omitted, opens media picker. |
-| `document?` | Initial composition JSON (edit / remix); v1 auto-migrates. |
-| `primary` / `onPrimary` / `secondary` / `onSecondary` | Theme colors |
-| `blocky` | `true` = sharp chrome; `false` = soft radii |
-| `themeMode` | `"light"` \| `"dark"` \| `"system"` (default) |
-| `maxDurationMs?` | Override default **10 000** ms gif/video duration cap for create/trim/validate. |
-| `onExport` | `{ document, exports: { chat, thumbnail, full }, mask?, meta? }` |
-| `onCancel?` | Dismiss without export |
+| `sourceAsset?` | Main image, GIF or video: URL, `File` or `Blob`. |
+| `document?` | Saved composition JSON. Older versions are upgraded. |
+| `resolveAsset?` | `(id) => Blob \| URL \| null`, or a promise of one. Needed to reopen cutouts and added images. |
+| `prepareAsset?` | `(file) => Blob`, or a promise of one. Runs on files picked in the editor, for example to compress them to your upload limit. |
+| `onExport` | `{ document, assets, exports: { chat, thumbnail, full }, mask?, meta? }`. May return a promise; if it rejects, the editor shows the error's message and keeps the work. |
+| `onCancel?` | Shows a back button. |
+| `onDirtyChange?` | Called when there are, or are no longer, unsaved edits. Use it to warn before leaving. |
+| `layout?` | `"inline"` (default) sizes to its content. `"fill"` takes the height of its container. |
+| `title?`, `exportLabel?`, `cancelLabel?` | Text in the top bar. |
+| `primary`, `onPrimary`, `secondary`, `onSecondary` | Accent colours. |
+| `themeMode` | `"light"`, `"dark"` or `"system"` (default). |
+| `blocky` | `true` for square corners. |
+| `maxDurationMs?` | GIF and video limit. Default 10 000. |
 
-Kind-gated UI (image ⊃ gif ⊃ video): crop/scale/rotate/text/undo; BG + multi for image/gif; **brush + polygon mask + outline** for image; trim for gif/video; **Video Settings** pill (mute) for video; Remove (+ Delete) for selected text/overlays.
+`assets` entries are `{ id, blob, kind, role, width, height }`, where `role` is `"primary"`, `"overlay"` or `"mask"`.
+
+### Matching your site
+
+Accent colours are props. Neutral colours are CSS variables you can point at your own:
+
+```css
+.my-app .blob-editor {
+  --blob-bg: var(--page);
+  --blob-surface: var(--card);
+  --blob-control: var(--chip);
+  --blob-fg: var(--text);
+  --blob-muted: var(--text-soft);
+  --blob-line: var(--border);
+}
+```
 
 ### Longer (or shorter) duration cap
 
@@ -77,24 +105,15 @@ Pass the **same** `maxDurationMs` to `validateDocument(doc, { maxDurationMs })` 
 
 ### Cutout (images)
 
-- **Brush add / remove** — paint keep/cut alpha on the stage (pen cursor; pan disabled while active). Adjustable brush size.
-- **Polygon** — tap continuous points, then **Apply mask** to fill the keep region.
-- **Apply mask** — commits the live brush/polygon session and exits the tool.
-- **Clear mask** — drops `mask_asset_id`.
-- **White sticker border** — optional outline with width slider.
+- **Erase** and **Restore** paint on the picture.
+- **Shape** keeps the area inside the points you tap.
+- **White sticker border** draws an outline around what is left.
 
-Stage composites the same mask as export previews (`destination-in`). No in-package ML / auto remove-BG.
+A mask covers the whole source image (up to 2048 px on its longest side) and stores the cutout in its alpha channel. The border is not part of it.
 
 ### Layout
 
-Chrome: **header** (Cancel / Undo / Redo / Export) + **tool categories** with a **collapsible submenu**.
-
-Categories (kind / selection gated): Transform · Crop · Cutout · Text · Canvas · Video Settings.
-
-- **Narrow** (&lt;720px): previews → stage → timeline (if animated) → submenu panel → bottom category nav.
-- **Wide** (≥720px): tool nav + panel left \| stage + timeline center \| previews right.
-
-Timeline sits under the stage when `duration_ms > 0`, not inside the submenu.
+Wide containers show tools, canvas and size previews side by side. Narrow ones keep the canvas in view, with tools at the bottom and previews behind a button. This follows the container's width, not the window's.
 
 ## Core (no React)
 
@@ -170,6 +189,16 @@ const contact = await combinePngsGrid([sheetA.png, sheetB.png]); // even grid
 
 Do **not** import `blob-editor/encode` in the browser bundle.
 
+**Register the text font on the server.** Browsers load Anton with the editor, but a server canvas falls back to any installed font. The package ships the file:
+
+```ts
+import { createRequire } from "node:module";
+import { GlobalFonts } from "@napi-rs/canvas"; // node-canvas: registerFont(path, { family: "Anton" })
+
+const font = createRequire(import.meta.url).resolve("blob-editor/fonts/Anton-Regular.ttf");
+GlobalFonts.registerFromPath(font, "Anton");
+```
+
 ## Print layout
 
 Drop-in page composer (A4 / A5 / custom mm). Document stores `asset_id` refs; host resolves sticker PNGs.
@@ -189,7 +218,7 @@ import { pageA4, layoutGrid } from "blob-editor/print";
 
 `version: 2`, `canvas` 1024², `duration_ms`, `fps`, `audio: { mute_source } | null`, `objects[]` with media `kind` / single `keep` trim / `mask_asset_id` / `outline`. Snake_case JSON (`scale_x`, `asset_id`, `start_ms`, …).
 
-Host flow: UI exports document + client stills (+ optional mask) → POST to server → worker `encodeComposition` applies the format matrix (and alias `gif`/`video` when present).
+Host flow: UI exports document + client stills and `assets` → POST to server → worker `encodeComposition` applies the format matrix (and alias `gif`/`video` when present).
 
 ## License
 

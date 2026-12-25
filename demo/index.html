@@ -2,131 +2,42 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>blob-editor demo</title>
     <style>
       body {
         margin: 0;
-        min-height: 100dvh;
-        background:
-          radial-gradient(ellipse 80% 50% at 20% 10%, rgba(241, 14, 160, 0.35), transparent 50%),
-          radial-gradient(ellipse 60% 40% at 90% 20%, rgba(233, 82, 20, 0.3), transparent 45%),
-          radial-gradient(ellipse 50% 40% at 50% 90%, rgba(99, 102, 241, 0.25), transparent 50%),
-          #0a0a0a;
+        background: #fff;
+        color: #000;
         font-family: "Segoe UI", system-ui, sans-serif;
+      }
+      body.dark {
+        background: #000;
         color: #fff;
       }
-      body.demo-print {
-        overflow: hidden;
-        height: 100dvh;
-        max-height: 100dvh;
-      }
-      body.demo-light {
-        background:
-          radial-gradient(ellipse 80% 50% at 20% 10%, rgba(241, 14, 160, 0.2), transparent 50%),
-          radial-gradient(ellipse 60% 40% at 90% 20%, rgba(233, 82, 20, 0.18), transparent 45%),
-          radial-gradient(ellipse 50% 40% at 50% 90%, rgba(99, 102, 241, 0.12), transparent 50%),
-          #f5f5f5;
-        color: #111;
-      }
-      h1 {
-        text-align: center;
-        font-weight: 300;
-        font-size: 2rem;
-        margin: 1.5rem 0 0.5rem;
-      }
-      .hint {
-        text-align: center;
-        opacity: 0.7;
-        margin-bottom: 0.75rem;
-        font-size: 0.9rem;
-      }
-      .theme-bar {
+      .demo-bar {
         display: flex;
-        gap: 0.5rem;
-        justify-content: center;
-        margin-bottom: 1rem;
         flex-wrap: wrap;
+        gap: 0.25rem 1rem;
+        padding: 0.5rem 1rem;
+        font-size: 0.8125rem;
       }
-      body.demo-print .theme-bar {
-        margin: 0.35rem 0;
-        flex: 0 0 auto;
-      }
-      .theme-bar button {
-        appearance: none;
-        border: 1px solid rgba(255, 255, 255, 0.2);
-        background: rgba(255, 255, 255, 0.08);
-        backdrop-filter: blur(12px);
+      .demo-bar a {
         color: inherit;
-        padding: 0.45rem 0.9rem;
-        border-radius: 9999px;
-        font-weight: 600;
-        cursor: pointer;
       }
-      body.demo-light .theme-bar button {
-        border-color: rgba(0, 0, 0, 0.12);
-        background: rgba(255, 255, 255, 0.55);
-      }
-      .theme-bar button.is-active {
-        border-color: #f10ea0;
-        box-shadow: 0 0 0 1px #f10ea0;
-      }
-      #root {
-        max-width: 1100px;
-        margin: 0 auto;
-        padding: 0 1rem 1.5rem;
+      .demo-host {
         box-sizing: border-box;
+        height: calc(100dvh - 3.5rem);
+        padding: 0 1rem 0.5rem;
       }
-      body.demo-print #root {
-        max-width: none;
-        height: 100dvh;
-        max-height: 100dvh;
-        padding: 0 0.75rem 0.5rem;
-        display: flex;
-        flex-direction: column;
-        overflow: hidden;
-      }
-      .demo-print-shell {
-        width: 100%;
-        flex: 1 1 auto;
-        min-height: 0;
-        display: flex;
-        flex-direction: column;
-        align-items: stretch;
-        overflow: hidden;
-      }
-      .demo-print-shell > .blob-print-layout {
-        flex: 1 1 auto;
-        align-self: stretch;
-        width: 100%;
-        min-width: 0;
-        min-height: 0;
-        max-width: none;
-        height: 100%;
-      }
-      .demo-print-log {
-        flex: 0 0 auto;
-        margin: 0.25rem 0 0;
-        padding: 0.25rem 0.5rem;
-        font-size: 0.7rem;
-        max-height: 1.5rem;
-        overflow: hidden;
-        white-space: nowrap;
-        text-overflow: ellipsis;
+      .demo-host.is-inline {
+        height: auto;
       }
       pre {
-        max-width: 100%;
-        margin: 1rem auto;
-        padding: 1rem;
-        background: rgba(0, 0, 0, 0.55);
-        backdrop-filter: blur(12px);
-        color: #0f0;
-        border-radius: 1rem;
-        overflow: auto;
+        margin: 0;
+        padding: 0 1rem 1rem;
         font-size: 0.75rem;
-      }
-      body.demo-light pre {
-        background: rgba(0, 0, 0, 0.85);
+        white-space: pre-wrap;
       }
     </style>
   </head>

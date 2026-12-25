@@ -1,539 +1,400 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Stage, Layer, Group, Image as KonvaImage, Text as KonvaText, Rect, Line, Circle } from "react-konva";
+import { useEffect, useRef, useState } from "react";
+import { Circle, Group, Image as KonvaImage, Layer, Line, Rect, Shape, Stage, Transformer } from "react-konva";
 import type Konva from "konva";
-import type { CompositionDocument, CompositionObject, TextObject } from "../core/types.js";
-import { CANVAS_SIZE } from "../core/types.js";
-import { updateTransform, updateText } from "../core/ops.js";
-import { MEME_FONT_STACK } from "../core/fonts.js";
-import { mapCompToSource } from "../core/timing.js";
-import { gifFrameAt, type GifFrameCanvas } from "../core/gif.js";
+import {
+  CANVAS_SIZE,
+  canvasToSource,
+  composeMediaLayer,
+  drawTextContent,
+  gifFrameAt,
+  mapCompToSource,
+  textFont,
+  type CompositionDocument,
+  type CropRect,
+  type MediaObject,
+  type Point,
+  type TextObject,
+  type Transform,
+} from "../core/index.js";
+import { fontReady } from "./fontReady.js";
+import { toHtmlCanvas, type AssetMap } from "./assets.js";
 
 export type MaskToolMode = "add" | "remove" | "polygon" | null;
 
-export type GifAssetFrames = {
-  frames: GifFrameCanvas[];
-  delaysMs: number[];
-};
+const ACCENT = "#f10ea0";
+/** Room around the canvas, in screen pixels, so handles on its edge are not cut off. */
+export const STAGE_BLEED = 10;
+/** Canvas units. Handles stay this size on screen whatever the object's own scale. */
+const HANDLE = 44;
 
 export interface EditorStageProps {
   doc: CompositionDocument;
-  images: Record<string, HTMLImageElement | HTMLVideoElement | HTMLCanvasElement>;
-  /** Decoded GIF frame lists — playhead selects via gifFrameAt. */
-  gifAssets?: Record<string, GifAssetFrames>;
+  assets: AssetMap;
+  /** Bumped when a mask canvas is painted in place. */
+  maskVersion: number;
   selectedId: string | null;
   onSelect: (id: string | null) => void;
-  onDocumentChange: (doc: CompositionDocument) => void;
-  onInteractionEnd?: () => void;
-  width: number;
-  height: number;
-  playheadMs?: number;
-  /** When true, video elements free-run — skip seek-per-frame. */
-  playing?: boolean;
-  /** Brush add/remove or polygon point capture — disables drag. */
-  maskMode?: MaskToolMode;
-  /** Canvas-space brush radius for paint + cursor preview. */
-  brushSize?: number;
-  onBrushPaint?: (canvasX: number, canvasY: number) => void;
-  polygonPoints?: { x: number; y: number }[];
-  onPolygonPoint?: (canvasX: number, canvasY: number) => void;
+  onTransform: (id: string, patch: Partial<Transform>) => void;
+  onEditText: (id: string) => void;
+  /** On-screen side of the square canvas. */
+  side: number;
+  cornerRadius: number;
+  playheadMs: number;
+  playing: boolean;
+  maskMode: MaskToolMode;
+  brushSize: number;
+  onBrush: (phase: "start" | "move" | "end", p: Point) => void;
+  polygonPoints: Point[];
+  onPolygonPoint: (p: Point) => void;
+  /** Object whose crop frame is being edited. */
+  cropId: string | null;
+  onCrop: (id: string, crop: CropRect) => void;
+  onCommit: () => void;
 }
 
-function mediaSize(image?: HTMLImageElement | HTMLVideoElement | HTMLCanvasElement): { w: number; h: number } {
-  if (!image) return { w: 0, h: 0 };
-  if (image instanceof HTMLVideoElement) return { w: image.videoWidth, h: image.videoHeight };
-  if (image instanceof HTMLCanvasElement) return { w: image.width, h: image.height };
-  return { w: image.naturalWidth, h: image.naturalHeight };
+type Layered = { canvas: HTMLCanvasElement; pad: number };
+
+function seek(v: HTMLVideoElement, sec: number): Promise<void> {
+  if (Math.abs(v.currentTime - sec) <= 0.04 && v.readyState >= 2) return Promise.resolve();
+  return new Promise((res) => {
+    const done = () => {
+      clearTimeout(timer);
+      v.removeEventListener("seeked", done);
+      res();
+    };
+    const timer = setTimeout(done, 1000);
+    v.addEventListener("seeked", done);
+    v.currentTime = sec;
+  });
 }
 
-/** Compose crop + optional mask so the stage matches renderExports. */
-function composeStageLayer(
-  src: HTMLImageElement | HTMLVideoElement | HTMLCanvasElement,
-  crop: { x: number; y: number; width: number; height: number } | null | undefined,
-  mask: HTMLImageElement | HTMLVideoElement | HTMLCanvasElement | null | undefined,
-  cache: HTMLCanvasElement,
-): HTMLCanvasElement {
-  const nat = mediaSize(src);
-  const sw = Math.max(1, Math.round(crop?.width ?? nat.w));
-  const sh = Math.max(1, Math.round(crop?.height ?? nat.h));
-  const sx = crop?.x ?? 0;
-  const sy = crop?.y ?? 0;
-  if (cache.width !== sw || cache.height !== sh) {
-    cache.width = sw;
-    cache.height = sh;
-  }
-  const ctx = cache.getContext("2d")!;
-  ctx.clearRect(0, 0, sw, sh);
-  ctx.globalCompositeOperation = "source-over";
-  ctx.drawImage(src, sx, sy, sw, sh, 0, 0, sw, sh);
-  if (mask) {
-    // Match render.ts rasterizeMediaLayer: stretch mask into crop layer.
-    ctx.globalCompositeOperation = "destination-in";
-    ctx.drawImage(mask, 0, 0, sw, sh);
-    ctx.globalCompositeOperation = "source-over";
-  }
-  return cache;
-}
-
-/** Snapshot video / GIF frame (or pass-through / masked image) so Konva always has a paintable bitmap. */
-function useStageBitmaps(
-  doc: CompositionDocument,
-  images: Record<string, HTMLImageElement | HTMLVideoElement | HTMLCanvasElement>,
-  tMs: number,
-  gifAssets?: Record<string, GifAssetFrames>,
-  playing = false,
-): Record<string, HTMLImageElement | HTMLCanvasElement> {
-  const [bitmaps, setBitmaps] = useState<Record<string, HTMLImageElement | HTMLCanvasElement>>({});
-  const canvasCache = useRef<Record<string, HTMLCanvasElement>>({});
+/** One finished bitmap per media object, rebuilt only when something it depends on changes. */
+function useLayers(props: Pick<EditorStageProps, "doc" | "assets" | "maskVersion" | "playheadMs" | "playing"> & { painting: boolean }) {
+  const { doc, assets, maskVersion, playheadMs, playing, painting } = props;
+  const [layers, setLayers] = useState<Record<string, Layered>>({});
+  const cache = useRef(new Map<string, { deps: unknown[]; out: Layered }>());
 
   useEffect(() => {
     let cancelled = false;
-
-    async function sync() {
-      const next: Record<string, HTMLImageElement | HTMLCanvasElement> = {};
+    void (async () => {
+      const next: Record<string, Layered> = {};
       for (const obj of doc.objects) {
         if (obj.type !== "media") continue;
-        const src = images[obj.asset_id];
-        if (!src) continue;
-
-        let base: HTMLImageElement | HTMLCanvasElement;
-        const gif = obj.kind === "gif" ? gifAssets?.[obj.asset_id] : undefined;
-        if (gif && gif.frames.length > 0) {
-          const sourceT = obj.keep ? mapCompToSource(obj.keep, tMs) : tMs;
-          const frame = gifFrameAt(gif.frames, gif.delaysMs, sourceT ?? 0);
-          // OffscreenCanvas → HTMLCanvasElement for Konva
-          if (frame instanceof HTMLCanvasElement) {
-            base = frame;
-          } else {
-            let c = canvasCache.current[`${obj.asset_id}:gif`];
-            if (!c) {
-              c = document.createElement("canvas");
-              canvasCache.current[`${obj.asset_id}:gif`] = c;
-            }
-            const w = frame.width;
-            const h = frame.height;
-            if (c.width !== w || c.height !== h) {
-              c.width = w;
-              c.height = h;
-            }
-            c.getContext("2d")!.drawImage(frame as CanvasImageSource, 0, 0);
-            base = c;
-          }
-        } else if (src instanceof HTMLVideoElement) {
-          const sourceT = obj.keep ? mapCompToSource(obj.keep, tMs) : tMs;
-          // While playing, video clock advances — draw without seeking (smooth + audio).
-          if (!playing && sourceT != null) {
-            const sec = sourceT / 1000;
-            if (Math.abs(src.currentTime - sec) > 0.04) {
-              await new Promise<void>((res) => {
-                const done = () => {
-                  src.removeEventListener("seeked", done);
-                  res();
-                };
-                src.addEventListener("seeked", done);
-                src.currentTime = sec;
-                setTimeout(done, 120);
-              });
-            }
-          }
+        const asset = assets[obj.asset_id];
+        if (!asset) continue;
+        const t = obj.keep ? (mapCompToSource(obj.keep, playheadMs) ?? obj.keep.start_ms) : playheadMs;
+        let img: CanvasImageSource = asset.image;
+        let frame: unknown = null;
+        if (asset.gif) frame = img = gifFrameAt(asset.gif.frames, asset.gif.delaysMs, t);
+        else if (asset.image instanceof HTMLVideoElement) {
+          frame = t;
+          // While playing, the video's own clock advances; seeking would stutter.
+          if (!playing) await seek(asset.image, t / 1000);
           if (cancelled) return;
-          let c = canvasCache.current[obj.asset_id];
-          if (!c) {
-            c = document.createElement("canvas");
-            canvasCache.current[obj.asset_id] = c;
-          }
-          const w = src.videoWidth || 1;
-          const h = src.videoHeight || 1;
-          if (c.width !== w || c.height !== h) {
-            c.width = w;
-            c.height = h;
-          }
-          const ctx = c.getContext("2d");
-          if (ctx) ctx.drawImage(src, 0, 0, w, h);
-          base = c;
-        } else {
-          base = src;
         }
-
-        const mask =
-          obj.kind === "image" && obj.mask_asset_id ? images[obj.mask_asset_id] : null;
-        if (mask || obj.crop) {
-          const key = `${obj.id}:layer`;
-          let layer = canvasCache.current[key];
-          if (!layer) {
-            layer = document.createElement("canvas");
-            canvasCache.current[key] = layer;
-          }
-          // ponytail: mutate cache canvas — force Konva refresh via new object identity when mask pixels change
-          const stamped = document.createElement("canvas");
-          composeStageLayer(base, obj.crop, mask ?? null, layer);
-          stamped.width = layer.width;
-          stamped.height = layer.height;
-          stamped.getContext("2d")!.drawImage(layer, 0, 0);
-          next[obj.asset_id] = stamped;
-          next[`${obj.id}:composed`] = stamped;
-        } else {
-          next[obj.asset_id] = base;
+        const mask = obj.mask_asset_id ? (assets[obj.mask_asset_id]?.image ?? null) : null;
+        // The border is the slow part, so leave it out until the stroke ends.
+        const outline = painting ? null : obj.outline;
+        const deps = [img, frame, mask, mask && maskVersion, obj.crop, outline];
+        const hit = cache.current.get(obj.id);
+        if (hit && hit.deps.every((d, i) => d === deps[i])) {
+          next[obj.id] = hit.out;
+          continue;
         }
+        const { canvas, pad } = composeMediaLayer({ ...obj, outline }, img, mask);
+        const out = { canvas: toHtmlCanvas(canvas), pad };
+        cache.current.set(obj.id, { deps, out });
+        next[obj.id] = out;
       }
-      for (const [id, src] of Object.entries(images)) {
-        if (next[id]) continue;
-        if (src instanceof HTMLVideoElement) continue;
-        next[id] = src;
-      }
-      if (!cancelled) setBitmaps(next);
-    }
-
-    void sync();
+      for (const id of cache.current.keys()) if (!next[id]) cache.current.delete(id);
+      if (!cancelled) setLayers(next);
+    })();
     return () => {
       cancelled = true;
     };
-  }, [doc, images, tMs, gifAssets, playing]);
+  }, [doc, assets, maskVersion, playheadMs, playing, painting]);
 
-  return bitmaps;
+  return layers;
 }
 
-function MediaNode({
-  obj,
-  image,
-  composed,
-  selected,
-  onSelect,
-  onChange,
-  onInteractionEnd,
-  visible,
-  interactive,
-}: {
-  obj: Extract<CompositionObject, { type: "media" }>;
-  image?: HTMLImageElement | HTMLCanvasElement;
-  /** When true, `image` is already crop+mask sized — skip Konva crop. */
-  composed?: boolean;
-  selected: boolean;
-  onSelect: () => void;
-  onChange: (patch: Partial<CompositionDocument["objects"][0]["transform"]>) => void;
-  onInteractionEnd?: () => void;
-  visible: boolean;
-  interactive: boolean;
-}) {
-  if (!visible || !image) return null;
-  const crop = composed ? undefined : obj.crop;
-  const nat = mediaSize(image);
-  const iw = crop?.width ?? nat.w;
-  const ih = crop?.height ?? nat.h;
-  if (iw <= 0 || ih <= 0) return null;
-
-  return (
-    <KonvaImage
-      id={obj.id}
-      name={obj.id}
-      image={image}
-      x={obj.transform.x}
-      y={obj.transform.y}
-      offsetX={iw / 2}
-      offsetY={ih / 2}
-      scaleX={obj.transform.scale_x}
-      scaleY={obj.transform.scale_y}
-      rotation={obj.transform.rotation}
-      crop={crop ? { x: crop.x, y: crop.y, width: crop.width, height: crop.height } : undefined}
-      draggable={interactive}
-      listening={interactive}
-      stroke={selected ? "#f10ea0" : undefined}
-      strokeWidth={selected ? 4 / Math.max(obj.transform.scale_x, 0.01) : 0}
-      onClick={interactive ? onSelect : undefined}
-      onTap={interactive ? onSelect : undefined}
-      onDragEnd={(e) => {
-        onChange({ x: e.target.x(), y: e.target.y() });
-        onInteractionEnd?.();
-      }}
-    />
-  );
+function measure(obj: TextObject): { w: number; h: number } {
+  const ctx = document.createElement("canvas").getContext("2d")!;
+  ctx.font = textFont(obj);
+  const pad = obj.style.stroke_width;
+  return { w: Math.max(obj.font_size / 2, ctx.measureText(obj.text).width) + pad, h: obj.font_size * 1.2 + pad };
 }
 
-function TextNode({
-  obj,
-  selected,
-  onSelect,
-  onChange,
-  onEditRequest,
-  onInteractionEnd,
-  visible,
-  interactive,
-}: {
-  obj: TextObject;
-  selected: boolean;
-  onSelect: () => void;
-  onChange: (patch: Partial<CompositionDocument["objects"][0]["transform"]>) => void;
-  onEditRequest: () => void;
-  onInteractionEnd?: () => void;
-  visible: boolean;
-  interactive: boolean;
-}) {
-  if (!visible) return null;
-  return (
-    <KonvaText
-      id={obj.id}
-      name={obj.id}
-      text={obj.text}
-      fontFamily={obj.font === "Impact" || obj.font === "Anton" ? MEME_FONT_STACK : obj.font}
-      fontSize={obj.font_size}
-      fill={obj.style.fill}
-      stroke={obj.style.stroke}
-      strokeWidth={obj.style.stroke_width}
-      x={obj.transform.x}
-      y={obj.transform.y}
-      scaleX={obj.transform.scale_x}
-      scaleY={obj.transform.scale_y}
-      rotation={obj.transform.rotation}
-      align="center"
-      verticalAlign="middle"
-      draggable={interactive}
-      listening={interactive}
-      opacity={selected ? 1 : 0.95}
-      onClick={interactive ? onSelect : undefined}
-      onTap={interactive ? onSelect : undefined}
-      onDblClick={interactive ? onEditRequest : undefined}
-      onDblTap={interactive ? onEditRequest : undefined}
-      onDragEnd={(e) => {
-        onChange({ x: e.target.x(), y: e.target.y() });
-        onInteractionEnd?.();
-      }}
-    />
-  );
-}
-
-function canvasPos(stage: Konva.Stage | null, displayScale: number): { x: number; y: number } | null {
-  const pos = stage?.getPointerPosition();
-  if (!pos) return null;
-  return { x: pos.x / displayScale, y: pos.y / displayScale };
-}
-
-export function EditorStage({
-  doc,
-  images,
-  gifAssets,
-  selectedId,
-  onSelect,
-  onDocumentChange,
-  onInteractionEnd,
-  width,
-  height,
-  playheadMs = 0,
-  playing = false,
-  maskMode = null,
-  brushSize = 28,
-  onBrushPaint,
-  polygonPoints = [],
-  onPolygonPoint,
-}: EditorStageProps) {
-  const side = Math.min(width, height);
+export function EditorStage(props: EditorStageProps) {
+  const { doc, assets, side, selectedId, onSelect, maskMode, brushSize, polygonPoints, cropId, playheadMs } = props;
   const scale = side / CANVAS_SIZE;
-  const t = doc.duration_ms > 0 ? playheadMs : 0;
-  const bitmaps = useStageBitmaps(doc, images, t, gifAssets, playing);
-  const layerRef = useRef<Konva.Layer>(null);
-  const painting = useRef(false);
-  const [rubber, setRubber] = useState<{ x: number; y: number } | null>(null);
-  const [brushCursor, setBrushCursor] = useState<{ x: number; y: number } | null>(null);
-  const masking = maskMode != null;
+  const px = 1 / scale;
+  const [font, setFont] = useState(false);
+  useEffect(() => {
+    let on = true;
+    void fontReady().then(() => on && setFont(true));
+    return () => {
+      on = false;
+    };
+  }, []);
+  const [painting, setPainting] = useState(false);
+  const [cursor, setCursor] = useState<Point | null>(null);
+  const layers = useLayers({ ...props, painting });
+  const stageRef = useRef<Konva.Stage>(null);
+  const transformer = useRef<Konva.Transformer>(null);
+  const cropDrag = useRef<{ edges: string; media: MediaObject } | null>(null);
+
   const brushing = maskMode === "add" || maskMode === "remove";
-  const interactive = !masking;
+  const interactive = maskMode == null && cropId == null;
+  const cropping = cropId ? doc.objects.find((o): o is MediaObject => o.id === cropId && o.type === "media") : undefined;
+  const cropAsset = cropping ? assets[cropping.asset_id] : undefined;
+  const crop = cropping && cropAsset ? (cropping.crop ?? { x: 0, y: 0, width: cropAsset.width, height: cropAsset.height }) : null;
 
   useEffect(() => {
-    layerRef.current?.batchDraw();
-  }, [bitmaps, t, doc, selectedId, polygonPoints, rubber, brushCursor, maskMode, brushSize]);
+    const tr = transformer.current;
+    if (!tr) return;
+    const node = interactive && selectedId ? stageRef.current?.findOne(`#${CSS.escape(selectedId)}`) : undefined;
+    tr.nodes(node ? [node] : []);
+    tr.forceUpdate();
+    tr.getLayer()?.batchDraw();
+  }, [interactive, selectedId, layers, doc, font]);
 
-  const patchTransform = useCallback(
-    (id: string, patch: Partial<CompositionDocument["objects"][0]["transform"]>) => {
-      onDocumentChange(updateTransform(doc, id, patch));
-    },
-    [doc, onDocumentChange],
-  );
-
-  const bg = doc.canvas.background === "transparent" ? undefined : doc.canvas.background;
-
-  const paintAt = (stage: Konva.Stage | null) => {
-    if (!brushing || !onBrushPaint) return;
-    const p = canvasPos(stage, scale);
-    if (p) onBrushPaint(p.x, p.y);
+  const pointer = (): Point | null => {
+    const p = stageRef.current?.getPointerPosition();
+    return p ? { x: (p.x - STAGE_BLEED) / scale, y: (p.y - STAGE_BLEED) / scale } : null;
   };
 
-  const endPaint = () => {
-    if (painting.current) {
-      painting.current = false;
-      onInteractionEnd?.();
+  // Strokes and crop drags may end anywhere on the page.
+  const latest = useRef(props);
+  latest.current = props;
+  useEffect(() => {
+    const end = () => {
+      if (cropDrag.current) {
+        cropDrag.current = null;
+        latest.current.onCommit();
+      }
+      setPainting((was) => {
+        if (was) queueMicrotask(() => latest.current.onBrush("end", { x: 0, y: 0 }));
+        return false;
+      });
+    };
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+    return () => {
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+    };
+  }, []);
+
+  function onDown(e: Konva.KonvaEventObject<PointerEvent>) {
+    const p = pointer();
+    if (!p) return;
+    if (maskMode === "polygon") return props.onPolygonPoint(p);
+    if (brushing) {
+      setCursor(p);
+      setPainting(true);
+      return props.onBrush("start", p);
     }
-  };
-
-  // Closed polygon: points + optional rubber-band, always close back to first when ≥3.
-  const polyClosed = polygonPoints.length >= 3;
-  const flatPts = polygonPoints.flatMap((p) => [p.x, p.y]);
-  if (rubber && polygonPoints.length > 0) {
-    flatPts.push(rubber.x, rubber.y);
+    if (interactive && (e.target === e.target.getStage() || e.target.name() === "canvas-bg")) onSelect(null);
   }
 
+  function onMove() {
+    const p = pointer();
+    if (!p) return;
+    if (maskMode) setCursor(p);
+    if (painting) props.onBrush("move", p);
+    const drag = cropDrag.current;
+    if (drag && cropAsset && drag.media.crop) {
+      // Measured against the crop at drag start, so the picture does not slide under the pointer.
+      const s = canvasToSource(drag.media, { w: cropAsset.width, h: cropAsset.height }, p);
+      const c = drag.media.crop;
+      let [l, t, r, b] = [c.x, c.y, c.x + c.width, c.y + c.height];
+      const min = 8;
+      if (drag.edges.includes("w")) l = Math.min(Math.max(0, s.x), r - min);
+      if (drag.edges.includes("e")) r = Math.max(Math.min(cropAsset.width, s.x), l + min);
+      if (drag.edges.includes("n")) t = Math.min(Math.max(0, s.y), b - min);
+      if (drag.edges.includes("s")) b = Math.max(Math.min(cropAsset.height, s.y), t + min);
+      props.onCrop(drag.media.id, { x: l, y: t, width: r - l, height: b - t });
+    }
+  }
+
+  const nodeProps = (obj: MediaObject | TextObject) => ({
+    id: obj.id,
+    x: obj.transform.x,
+    y: obj.transform.y,
+    rotation: obj.transform.rotation,
+    scaleX: obj.transform.scale_x,
+    scaleY: obj.transform.scale_y,
+    draggable: interactive,
+    listening: interactive,
+    onPointerDown: () => onSelect(obj.id),
+    onDragEnd: (e: Konva.KonvaEventObject<DragEvent>) => {
+      props.onTransform(obj.id, { x: e.target.x(), y: e.target.y() });
+      props.onCommit();
+    },
+    onTransformEnd: (e: Konva.KonvaEventObject<Event>) => {
+      const n = e.target;
+      props.onTransform(obj.id, {
+        x: n.x(),
+        y: n.y(),
+        scale_x: n.scaleX(),
+        scale_y: n.scaleY(),
+        rotation: n.rotation(),
+      });
+      props.onCommit();
+    },
+  });
+
+  const flat = polygonPoints.flatMap((p) => [p.x, p.y]);
+  if (maskMode === "polygon" && cursor && polygonPoints.length) flat.push(cursor.x, cursor.y);
+
   return (
-    <div
-      className={`blob-stage-clip${masking ? " is-masking" : ""}`}
-      style={{ width: side, height: side }}
-    >
+    <div className={`blob-stage-clip${maskMode ? " is-masking" : ""}`} style={{ width: side, height: side }}>
       <Stage
-        width={side}
-        height={side}
+        ref={stageRef}
+        width={side + 2 * STAGE_BLEED}
+        height={side + 2 * STAGE_BLEED}
+        x={STAGE_BLEED}
+        y={STAGE_BLEED}
         scaleX={scale}
         scaleY={scale}
-        onMouseDown={(e) => {
-          const stage = e.target.getStage();
-          if (maskMode === "polygon" && onPolygonPoint) {
-            const p = canvasPos(stage, scale);
-            if (p) onPolygonPoint(p.x, p.y);
-            return;
-          }
-          if (brushing && onBrushPaint) {
-            painting.current = true;
-            paintAt(stage);
-            return;
-          }
-          if (e.target === stage) onSelect(null);
-        }}
-        onMouseMove={(e) => {
-          const stage = e.target.getStage();
-          const p = canvasPos(stage, scale);
-          if (maskMode === "polygon") {
-            setRubber(p);
-            setBrushCursor(null);
-            return;
-          }
-          if (brushing) {
-            setBrushCursor(p);
-            if (painting.current) paintAt(stage);
-            return;
-          }
-          setBrushCursor(null);
-        }}
-        onMouseUp={endPaint}
-        onMouseLeave={() => {
-          endPaint();
-          setRubber(null);
-          setBrushCursor(null);
-        }}
-        onTouchStart={(e) => {
-          const stage = e.target.getStage();
-          if (maskMode === "polygon" && onPolygonPoint) {
-            const p = canvasPos(stage, scale);
-            if (p) onPolygonPoint(p.x, p.y);
-            return;
-          }
-          if (brushing && onBrushPaint) {
-            painting.current = true;
-            const p = canvasPos(stage, scale);
-            setBrushCursor(p);
-            paintAt(stage);
-            return;
-          }
-          if (e.target === stage) onSelect(null);
-        }}
-        onTouchMove={(e) => {
-          const stage = e.target.getStage();
-          const p = canvasPos(stage, scale);
-          if (maskMode === "polygon") {
-            setRubber(p);
-            return;
-          }
-          if (brushing) {
-            setBrushCursor(p);
-            if (painting.current) {
-              e.evt.preventDefault();
-              paintAt(stage);
-            }
-          }
-        }}
-        onTouchEnd={endPaint}
-        style={{ touchAction: "none", display: "block" }}
+        onPointerDown={onDown}
+        onPointerMove={onMove}
+        onPointerLeave={() => setCursor(null)}
+        style={{ touchAction: "none", margin: -STAGE_BLEED }}
       >
-        <Layer ref={layerRef}>
-          <Group
-            clipFunc={(ctx) => {
-              ctx.rect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
-            }}
-          >
-            <Rect
-              name="canvas-bg"
-              width={CANVAS_SIZE}
-              height={CANVAS_SIZE}
-              fill={bg ?? "rgba(0,0,0,0.03)"}
-              listening={!masking}
-              onMouseDown={() => interactive && onSelect(null)}
-              onTouchStart={() => interactive && onSelect(null)}
+        <Layer
+          clipFunc={(ctx) => {
+            ctx.beginPath();
+            ctx.roundRect(0, 0, CANVAS_SIZE, CANVAS_SIZE, props.cornerRadius * px);
+            ctx.closePath();
+          }}
+        >
+          <Rect
+            name="canvas-bg"
+            width={CANVAS_SIZE}
+            height={CANVAS_SIZE}
+            fill={doc.canvas.background === "transparent" ? "rgba(0,0,0,0.001)" : doc.canvas.background}
+          />
+          {cropping && cropAsset && crop && (
+            <KonvaImage
+              image={cropAsset.image}
+              opacity={0.3}
+              listening={false}
+              x={cropping.transform.x}
+              y={cropping.transform.y}
+              rotation={cropping.transform.rotation}
+              scaleX={cropping.transform.scale_x}
+              scaleY={cropping.transform.scale_y}
+              offsetX={crop.x + crop.width / 2}
+              offsetY={crop.y + crop.height / 2}
             />
-            {doc.objects.map((obj) => {
-              if (obj.type === "media") {
-                const visible = !obj.keep || mapCompToSource(obj.keep, t) != null;
-                const composed = !!(obj.crop || (obj.kind === "image" && obj.mask_asset_id));
-                return (
-                  <MediaNode
-                    key={obj.id}
-                    obj={obj}
-                    image={bitmaps[`${obj.id}:composed`] ?? bitmaps[obj.asset_id]}
-                    composed={composed}
-                    selected={selectedId === obj.id}
-                    onSelect={() => onSelect(obj.id)}
-                    onChange={(p) => patchTransform(obj.id, p)}
-                    onInteractionEnd={onInteractionEnd}
-                    visible={visible}
-                    interactive={interactive}
-                  />
-                );
-              }
+          )}
+          {doc.objects.map((obj) => {
+            if (obj.type === "text") {
+              const { w, h } = measure(obj);
               return (
-                <TextNode
+                <Shape
                   key={obj.id}
-                  obj={obj}
-                  selected={selectedId === obj.id}
-                  onSelect={() => onSelect(obj.id)}
-                  onChange={(p) => patchTransform(obj.id, p)}
-                  onInteractionEnd={onInteractionEnd}
-                  visible
-                  interactive={interactive}
-                  onEditRequest={() => {
-                    const next = window.prompt("Text", obj.text);
-                    if (next != null) {
-                      onDocumentChange(updateText(doc, obj.id, { text: next }));
-                      onInteractionEnd?.();
-                    }
+                  {...nodeProps(obj)}
+                  // Konva would measure from the top left; this text is drawn around its centre.
+                  ref={(node: Konva.Shape | null) => {
+                    if (node) node.getSelfRect = () => ({ x: -w / 2, y: -h / 2, width: w, height: h });
                   }}
+                  sceneFunc={(ctx) => drawTextContent(ctx._context as CanvasRenderingContext2D, obj)}
+                  hitFunc={(ctx, shape) => {
+                    ctx.beginPath();
+                    ctx.rect(-w / 2, -h / 2, w, h);
+                    ctx.closePath();
+                    ctx.fillStrokeShape(shape);
+                  }}
+                  fill="#000"
+                  onDblClick={() => props.onEditText(obj.id)}
+                  onDblTap={() => props.onEditText(obj.id)}
                 />
               );
-            })}
-            {maskMode === "polygon" && flatPts.length >= 2 && (
-              <Line
-                points={flatPts}
-                stroke="#f10ea0"
+            }
+            const layer = layers[obj.id];
+            if (!layer || (obj.keep && mapCompToSource(obj.keep, playheadMs) == null)) return null;
+            return (
+              <KonvaImage
+                key={obj.id}
+                {...nodeProps(obj)}
+                image={layer.canvas}
+                offsetX={layer.canvas.width / 2}
+                offsetY={layer.canvas.height / 2}
+              />
+            );
+          })}
+        </Layer>
+        <Layer>
+          {cropping && crop && (
+            <Group
+              x={cropping.transform.x}
+              y={cropping.transform.y}
+              rotation={cropping.transform.rotation}
+              scaleX={cropping.transform.scale_x}
+              scaleY={cropping.transform.scale_y}
+            >
+              <Rect
+                x={-crop.width / 2}
+                y={-crop.height / 2}
+                width={crop.width}
+                height={crop.height}
+                stroke={ACCENT}
                 strokeWidth={2}
-                closed={polyClosed}
+                strokeScaleEnabled={false}
                 listening={false}
               />
-            )}
-            {maskMode === "polygon" &&
-              polygonPoints.map((p, i) => (
+              {["nw", "n", "ne", "e", "se", "s", "sw", "w"].map((edges) => (
                 <Circle
-                  key={i}
-                  x={p.x}
-                  y={p.y}
-                  radius={5}
-                  fill="#f10ea0"
-                  listening={false}
+                  key={edges}
+                  name={`crop-${edges}`}
+                  x={edges.includes("w") ? -crop.width / 2 : edges.includes("e") ? crop.width / 2 : 0}
+                  y={edges.includes("n") ? -crop.height / 2 : edges.includes("s") ? crop.height / 2 : 0}
+                  scaleX={1 / cropping.transform.scale_x}
+                  scaleY={1 / cropping.transform.scale_y}
+                  radius={7 * px}
+                  fill="#fff"
+                  stroke={ACCENT}
+                  strokeWidth={2 * px}
+                  hitStrokeWidth={HANDLE * 0.7 * px}
+                  onPointerDown={(e) => {
+                    e.cancelBubble = true;
+                    cropDrag.current = { edges, media: { ...cropping, crop } };
+                  }}
                 />
               ))}
-            {brushing && brushCursor && (
-              <Circle
-                x={brushCursor.x}
-                y={brushCursor.y}
-                radius={brushSize}
-                stroke="#f10ea0"
-                strokeWidth={2}
-                dash={[6, 4]}
-                listening={false}
-              />
-            )}
-          </Group>
+            </Group>
+          )}
+          <Transformer
+            ref={transformer}
+            enabledAnchors={["top-left", "top-right", "bottom-left", "bottom-right"]}
+            keepRatio
+            flipEnabled={false}
+            anchorSize={14}
+            anchorCornerRadius={7}
+            anchorStroke={ACCENT}
+            borderStroke={ACCENT}
+            anchorStyleFunc={(a: Konva.Shape) => a.hitStrokeWidth(28)}
+            rotateAnchorOffset={28}
+            boundBoxFunc={(before, after) => (after.width < 16 || after.height < 16 ? before : after)}
+          />
+          {maskMode === "polygon" && flat.length >= 4 && (
+            <Line points={flat} stroke={ACCENT} strokeWidth={2 * px} closed={polygonPoints.length >= 3} listening={false} />
+          )}
+          {maskMode === "polygon" &&
+            polygonPoints.map((p, i) => <Circle key={i} x={p.x} y={p.y} radius={5 * px} fill={ACCENT} listening={false} />)}
+          {brushing && cursor && (
+            <Circle
+              x={cursor.x}
+              y={cursor.y}
+              radius={brushSize}
+              stroke={ACCENT}
+              strokeWidth={2 * px}
+              dash={[6 * px, 4 * px]}
+              listening={false}
+            />
+          )}
         </Layer>
       </Stage>
     </div>

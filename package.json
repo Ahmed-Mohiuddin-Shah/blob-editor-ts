@@ -1,6 +1,6 @@
 {
   "name": "blob-editor",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "BLOB Composition editor — portable core + React drop-in UI",
   "type": "module",
   "main": "./dist/core/index.js",
@@ -8,41 +8,30 @@
   "exports": {
     ".": {
       "types": "./dist/core/index.d.ts",
-      "import": "./dist/core/index.js",
-      "require": "./dist/core/index.js",
       "default": "./dist/core/index.js"
     },
     "./core": {
       "types": "./dist/core/index.d.ts",
-      "import": "./dist/core/index.js",
-      "require": "./dist/core/index.js",
       "default": "./dist/core/index.js"
     },
     "./react": {
       "types": "./dist/react/index.d.ts",
-      "import": "./dist/react/index.js",
-      "require": "./dist/react/index.js",
       "default": "./dist/react/index.js"
     },
     "./encode": {
       "types": "./dist/encode.d.ts",
-      "import": "./dist/encode.js",
-      "require": "./dist/encode.js",
       "default": "./dist/encode.js"
     },
     "./prepare": {
       "types": "./dist/prepare.d.ts",
-      "import": "./dist/prepare.js",
-      "require": "./dist/prepare.js",
       "default": "./dist/prepare.js"
     },
     "./print": {
       "types": "./dist/core/print/index.d.ts",
-      "import": "./dist/core/print/index.js",
-      "require": "./dist/core/print/index.js",
       "default": "./dist/core/print/index.js"
     },
-    "./react/blob-editor.css": "./src/react/blob-editor.css"
+    "./react/blob-editor.css": "./src/react/blob-editor.css",
+    "./fonts/Anton-Regular.ttf": "./fonts/Anton-Regular.ttf"
   },
   "optionalDependencies": {
     "ffmpeg-static": "^5.2.0",
@@ -51,6 +40,7 @@
   },
   "files": [
     "dist",
+    "fonts",
     "src/react/blob-editor.css",
     "README.md",
     "CHANGELOG.md",
@@ -82,16 +72,18 @@
     "prepublishOnly": "npm run build"
   },
   "peerDependencies": {
-    "react": ">=18",
-    "react-dom": ">=18"
+    "react": ">=19",
+    "react-dom": ">=19"
   },
   "dependencies": {
     "@fontsource/anton": "^5.3.0",
     "konva": "^9.3.20",
+    "lucide-react": "^1.96.0",
     "omggif": "^1.0.10",
     "react-konva": "^19.0.3"
   },
   "devDependencies": {
+    "@testing-library/react": "^16.3.3",
     "@types/node": "^26.6.2",
     "@types/omggif": "^1.0.5",
     "@types/react": "^19.0.0",

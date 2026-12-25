@@ -71,6 +71,17 @@ const DARK = {
   checkerB: "#1a1a1a",
 };
 
+/** Accent colours only. Neutral colours live in the stylesheet, where a host can override them. */
+export function accentStyle(t: Pick<EditorTheme, "primary" | "onPrimary" | "secondary" | "onSecondary">): CSSProperties {
+  return {
+    ["--blob-primary" as string]: t.primary,
+    ["--blob-on-primary" as string]: t.onPrimary,
+    ["--blob-secondary" as string]: t.secondary,
+    ["--blob-on-secondary" as string]: t.onSecondary,
+  };
+}
+
+/** @deprecated The editors now take their neutral colours from the stylesheet. */
 export function themeStyle(t: EditorTheme, resolved: "light" | "dark"): CSSProperties {
   const radius = t.blocky ? "0px" : "9999px";
   const panel = t.blocky ? "0px" : "1.5rem";

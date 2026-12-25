@@ -1,32 +1,25 @@
 import type { ReactNode } from "react";
-import type { ToolId } from "./ToolNav.js";
+import { X } from "lucide-react";
 
 export interface ToolPanelProps {
-  toolId: ToolId | null;
+  toolId: string | null;
   title: string;
   onClose: () => void;
   children: ReactNode;
 }
 
-/** Collapsible submenu for the active tool category. */
+/** Settings for the active tool: beside the tools on wide layouts, a sheet above them on narrow ones. */
 export function ToolPanel({ toolId, title, onClose, children }: ToolPanelProps) {
   if (!toolId) return null;
-
   return (
-    <div className="blob-tool-panel" role="tabpanel" aria-label={title}>
+    <section className="blob-tool-panel" aria-label={title}>
       <div className="blob-tool-panel-head">
-        <span className="blob-inspector-title">{title}</span>
-        <button
-          type="button"
-          className="blob-btn blob-btn-ghost blob-tool-panel-close"
-          onClick={onClose}
-          aria-label="Collapse panel"
-          style={{ minWidth: 44, minHeight: 36 }}
-        >
-          Close
+        <h2 className="blob-panel-title">{title}</h2>
+        <button type="button" className="blob-icon-btn" onClick={onClose} aria-label={`Close ${title.toLowerCase()} settings`}>
+          <X size={18} strokeWidth={1.75} aria-hidden />
         </button>
       </div>
       <div className="blob-tool-panel-body">{children}</div>
-    </div>
+    </section>
   );
 }

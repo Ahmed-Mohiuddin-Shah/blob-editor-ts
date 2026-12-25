@@ -1,180 +1,86 @@
+import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { useCallback, useEffect, useMemo, useState } from "react";
 import { BlobEditor, PrintLayout, type ThemeMode } from "../src/react";
-import type { ExportPayload } from "../src/core/types";
-import type { PrintExportPayload } from "../src/core/print/types";
 import "../src/react/blob-editor.css";
 
-type Mode = "pick" | "composition" | "print";
+// ?editor=composition|print &theme=light|dark|system &layout=fill|inline &sample=1
+const params = new URLSearchParams(location.search);
+const editor = params.get("editor") === "print" ? "print" : "composition";
+const theme = (params.get("theme") ?? "system") as ThemeMode;
+const layout = params.get("layout") === "inline" ? "inline" : "fill";
+const link = (changes: Record<string, string>) => `?${new URLSearchParams({ ...Object.fromEntries(params), ...changes })}`;
 
-function solidPngDataUrl(color: string, size = 128): string {
+function draw(color: string, w: number, h: number) {
   const c = document.createElement("canvas");
-  c.width = size;
-  c.height = size;
-  const ctx = c.getContext("2d")!;
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.arc(size / 2, size / 2, size / 2 - 4, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = "#fff";
-  ctx.lineWidth = 6;
-  ctx.stroke();
-  return c.toDataURL("image/png");
+  c.width = w;
+  c.height = h;
+  const g = c.getContext("2d")!;
+  g.fillStyle = color;
+  g.beginPath();
+  g.ellipse(w / 2, h / 2, w * 0.42, h * 0.42, 0.2, 0, Math.PI * 2);
+  g.fill();
+  g.fillStyle = "#fff";
+  for (const x of [0.38, 0.62]) {
+    g.beginPath();
+    g.arc(w * x, h * 0.42, w * 0.06, 0, Math.PI * 2);
+    g.fill();
+  }
+  return c;
 }
 
-function loadImage(src: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = reject;
-    img.src = src;
-  });
-}
+const stickers = Object.entries({ Pink: "#f10ea0", Orange: "#e95214", Teal: "#0aabb5", Violet: "#7c3aed", Lime: "#84cc16" }).map(
+  ([label, color], i) => ({ id: label.toLowerCase(), label, canvas: draw(color, 256, i % 2 ? 180 : 256) }),
+);
 
-function App() {
-  const [mode, setMode] = useState<Mode>("pick");
-  const [log, setLog] = useState<string>("");
-  const [themeMode, setThemeMode] = useState<ThemeMode>("system");
-
-  const demoAssets = useMemo(
-    () => [
-      { id: "pink", label: "Pink", color: "#f10ea0" },
-      { id: "orange", label: "Orange", color: "#e95214" },
-      { id: "teal", label: "Teal", color: "#0aabb5" },
-      { id: "violet", label: "Violet", color: "#7c3aed" },
-      { id: "lime", label: "Lime", color: "#84cc16" },
-      { id: "sky", label: "Sky", color: "#38bdf8" },
-    ],
-    [],
-  );
-
-  const [urls, setUrls] = useState<Record<string, string>>({});
-  useEffect(() => {
-    const next: Record<string, string> = {};
-    for (const a of demoAssets) next[a.id] = solidPngDataUrl(a.color);
-    setUrls(next);
-  }, [demoAssets]);
-
-  const resolveAsset = useCallback(
-    async (id: string) => {
-      const url = urls[id];
-      if (!url) return null;
-      return loadImage(url);
-    },
-    [urls],
-  );
-
-  useEffect(() => {
-    const dark =
-      themeMode === "dark" ||
-      (themeMode === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-    document.body.classList.toggle("demo-light", !dark);
-  }, [themeMode]);
-
-  useEffect(() => {
-    document.body.classList.toggle("demo-print", mode === "print");
-    return () => document.body.classList.remove("demo-print");
-  }, [mode]);
-
-  const themeBar = (
-    <div className="theme-bar">
-      {(["light", "system", "dark"] as ThemeMode[]).map((m) => (
-        <button
-          key={m}
-          type="button"
-          className={themeMode === m ? "is-active" : ""}
-          onClick={() => setThemeMode(m)}
-        >
-          {m}
-        </button>
-      ))}
-      {mode !== "pick" && (
-        <button type="button" onClick={() => { setMode("pick"); setLog(""); }}>
-          ← Editors
-        </button>
-      )}
-    </div>
-  );
-
-  if (mode === "pick") {
-    return (
-      <>
-        <h1>blob editor</h1>
-        <p className="hint">Choose an editor</p>
-        {themeBar}
-        <div className="blob-demo-chooser">
-          <button type="button" onClick={() => setMode("composition")}>
-            Composition
-            <div className="hint">1024² sticker editor</div>
-          </button>
-          <button type="button" onClick={() => setMode("print")}>
-            Print layout
-            <div className="hint">A4 / custom page · pack stickers</div>
-          </button>
-        </div>
-      </>
-    );
-  }
-
-  if (mode === "composition") {
-    return (
-      <>
-        <h1>composition</h1>
-        <p className="hint">Pick an image → edit → Export returns document + chat/thumbnail/full PNGs</p>
-        {themeBar}
-        <BlobEditor
-          blocky={false}
-          themeMode={themeMode}
-          onCancel={() => setMode("pick")}
-          onExport={(payload: ExportPayload) => {
-            setLog(
-              JSON.stringify(
-                {
-                  background: payload.meta?.background,
-                  sizes: {
-                    chat: payload.exports.chat.size,
-                    thumbnail: payload.exports.thumbnail.size,
-                    full: payload.exports.full.size,
-                  },
-                  document: payload.document,
-                },
-                null,
-                2,
-              ),
-            );
-          }}
-        />
-        {log && <pre>{log}</pre>}
-      </>
-    );
-  }
-
+function App({ sample }: { sample?: Blob }) {
+  const [log, setLog] = useState("");
   return (
     <>
-      {themeBar}
-      {Object.keys(urls).length > 0 ? (
-        <div className="demo-print-shell">
-          <PrintLayout
-            blocky={false}
-            themeMode={themeMode}
-            assets={demoAssets.map((a) => ({
-              id: a.id,
-              label: a.label,
-              thumbUrl: urls[a.id],
-            }))}
-            resolveAsset={resolveAsset}
-            onCancel={() => setMode("pick")}
-            onExport={(payload: PrintExportPayload) => {
-              setLog(
-                `preview=${payload.previewPng.size}B items=${payload.document.items.length}`,
-              );
+      <nav className="demo-bar">
+        <a href={link({ editor: "composition" })}>Sticker editor</a>
+        <a href={link({ editor: "print" })}>Print sheet</a>
+        <a href={link({ theme: "light" })}>Light</a>
+        <a href={link({ theme: "dark" })}>Dark</a>
+        <a href={link({ layout: layout === "fill" ? "inline" : "fill" })}>{layout === "fill" ? "Inline" : "Fill"}</a>
+        <a href={link({ sample: "1" })}>Sample image</a>
+      </nav>
+      <div className={`demo-host is-${layout}`}>
+        {editor === "composition" ? (
+          <BlobEditor
+            themeMode={theme}
+            layout={layout}
+            title="Create sticker"
+            exportLabel="Next"
+            sourceAsset={sample}
+            onCancel={() => history.back()}
+            onExport={(p) => {
+              Object.assign(window, { lastExport: p }); // for scripted checks
+              setLog(JSON.stringify({ assets: p.assets.map(({ blob, ...a }) => ({ ...a, size: blob.size })), document: p.document }, null, 2));
             }}
           />
-        </div>
-      ) : null}
-      {log ? <pre className="demo-print-log">{log}</pre> : null}
+        ) : (
+          <PrintLayout
+            themeMode={theme}
+            title="New sheet"
+            assets={stickers.map((s) => ({ id: s.id, label: s.label }))}
+            resolveAsset={(id) => stickers.find((s) => s.id === id)?.canvas ?? null}
+            onCancel={() => history.back()}
+            onExport={(p) => setLog(`${p.document.items.length} stickers, ${p.previewPng.size} byte preview`)}
+          />
+        )}
+      </div>
+      {log && <pre>{log}</pre>}
     </>
   );
 }
 
-createRoot(document.getElementById("root")!).render(<App />);
+if (theme === "dark" || (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches)) document.body.classList.add("dark");
+const root = createRoot(document.getElementById("root")!);
+const start = (sample?: Blob) =>
+  root.render(
+    <StrictMode>
+      <App sample={sample} />
+    </StrictMode>,
+  );
+if (params.has("sample")) draw("#f10ea0", 900, 600).toBlob((b) => start(b!));
+else start();
