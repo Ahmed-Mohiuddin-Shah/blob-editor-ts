@@ -14,6 +14,8 @@ import { createRequire } from "node:module";
 import { EXPORT_SIZES } from "./sizes.js";
 import {
   CANVAS_SIZE,
+  MAX_GIF_BYTES,
+  MAX_MUTED_VIDEO_GIF_BYTES,
   MAX_STILL_BYTES,
   MAX_VIDEO_BYTES,
   resolveMaxDurationMs,
@@ -178,6 +180,25 @@ async function probeDurationSec(videoPath: string, ffmpeg: string): Promise<numb
   const m = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(stderr);
   if (!m) return null;
   return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
+}
+
+async function probeHasAudioStream(videoPath: string, ffmpeg: string): Promise<boolean> {
+  const { stderr } = await runFfmpegCapture(["-i", videoPath], ffmpeg);
+  return /Stream #\d+:\d+.*Audio:/.test(stderr);
+}
+
+/** Unmuted video with an audio stream stays MP4; mute or a silent source takes the GIF matrix. */
+async function encodeVideoAsMp4(
+  doc: CompositionDocument,
+  animated: Map<string, AnimatedSource>,
+  ffmpeg: string,
+): Promise<boolean> {
+  if (!needsVideo(doc)) return false;
+  if (doc.audio?.mute_source === true) return false;
+  const primary = primaryMedia(doc);
+  const src = primary && animated.get(primary.asset_id);
+  if (!src || src.kind !== "video") return false;
+  return probeHasAudioStream(src.path, ffmpeg);
 }
 
 async function loadPngBytes(bytes: Uint8Array): Promise<CanvasImageSource> {
@@ -512,16 +533,18 @@ async function muxAudio(
  * Encode composition derivatives for the BLOB worker.
  * Uses the same `renderFrame` contract as preview.
  * GIF/video frames come from `bytesResolver` (not host-decoded frameResolver).
- * When mute_source is false, muxes trimmed source audio onto the composed mp4.
- * Enforces still ≤2MB, GIF ≤3MB, video ≤12MB.
+ * When mute_source is false and the source has audio, muxes trimmed source audio onto the composed mp4.
+ * Enforces still ≤2MB, GIF-source ≤3MB, muted/silent video GIF ≤12MB, video MP4 ≤12MB.
  *
  * Format matrix (chat 128 / thumbnail 256 / full 1024):
  * - image → stills in all three slots
- * - gif → GIF in all three slots
- * - video → GIF thumbnail, MP4 chat + full
+ * - gif → GIF in all three slots (≤3MB; duration cap is host maxDurationMs, default 10s)
+ * - video, mute_source true or no audio stream → GIF in all three slots (≤12MB; host video cap, often 20s)
+ * - video, unmuted with an audio stream → GIF thumbnail, MP4 chat + full
  *
  * meta.firstFramePng is always a still first-frame PNG for WhatsApp OG (host-only).
  * Pass `opts.maxDurationMs` when the composition exceeds the default 10s cap.
+ * Muted-video GIF that cannot fit 12MB fails; it does not fall back to the 3MB GIF-source budget.
  */
 export async function encodeComposition(
   doc: CompositionDocument,
@@ -611,9 +634,9 @@ export async function encodeComposition(
 
       const delayCs = Math.max(1, Math.round(100 / fps));
       const durationSec = frameCount / fps;
-      const isVideo = needsVideo(doc);
+      const asMp4 = await encodeVideoAsMp4(doc, animated, ffmpeg);
 
-      if (isVideo) {
+      if (asMp4) {
         // Matrix: thumb GIF @256, chat+full MP4 @128/1024
         const thumbGif = await encodeGifUnderBudget(
           rgbaFrames,
@@ -626,11 +649,10 @@ export async function encodeComposition(
         exports.gif = thumbGif;
         mimeTypes.gif = "image/gif";
 
-        const muted = doc.audio?.mute_source !== false;
         const primary = primaryMedia(doc);
         const videoSrc = primary && animated.get(primary.asset_id);
         const mux =
-          !muted && videoSrc && videoSrc.kind === "video" && primary
+          videoSrc && videoSrc.kind === "video" && primary
             ? (silentMp4: string, outMp4: string) =>
                 muxAudio(silentMp4, videoSrc, primary, durationSec, outMp4, ffmpeg)
             : null;
@@ -658,12 +680,13 @@ export async function encodeComposition(
         exports.video = fullVid.bytes;
         mimeTypes.video = "video/mp4";
         hasAudio = fullVid.hasAudio;
-      } else if (needsGif(doc)) {
-        // Matrix: GIF in chat / thumbnail / full (full may budget-cap below 1024)
+      } else if (needsGif(doc) || needsVideo(doc)) {
+        // GIF source: ≤3MB. Muted / silent video: ≤12MB. Fail rather than fall back to 3MB.
+        const gifBudget = needsVideo(doc) ? MAX_MUTED_VIDEO_GIF_BYTES : MAX_GIF_BYTES;
         const [chatGif, thumbGif, fullGif] = await Promise.all([
-          encodeGifUnderBudget(rgbaFrames, delayCs, undefined, EXPORT_SIZES.chat),
-          encodeGifUnderBudget(rgbaFrames, delayCs, undefined, EXPORT_SIZES.thumbnail),
-          encodeGifUnderBudget(rgbaFrames, delayCs, undefined, CANVAS_SIZE),
+          encodeGifUnderBudget(rgbaFrames, delayCs, gifBudget, EXPORT_SIZES.chat),
+          encodeGifUnderBudget(rgbaFrames, delayCs, gifBudget, EXPORT_SIZES.thumbnail),
+          encodeGifUnderBudget(rgbaFrames, delayCs, gifBudget, CANVAS_SIZE),
         ]);
         exports.chat = chatGif;
         mimeTypes.chat = "image/gif";

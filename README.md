@@ -141,7 +141,8 @@ const payload = await encodeComposition(doc, frameResolver, bytesResolver, {
   maxDurationMs: 15_000, // optional; required if duration_ms > 10_000
 });
 // payload.exports: chat, thumbnail, full, mask?, gif?, video?
-// Budgets: stills ≤2MB, gif ≤3MB, video ≤12MB; duration ≤ maxDurationMs (default 10s)
+// Budgets: stills ≤2MB, gif-source ≤3MB, muted/silent video GIF ≤12MB, mp4 ≤12MB
+// duration ≤ maxDurationMs (default 10s; hosts typically pass 20_000 for video)
 ```
 
 Kind-gated format matrix for the three size slots (`EXPORT_SIZES` / `CANVAS_SIZE`):
@@ -150,14 +151,17 @@ Kind-gated format matrix for the three size slots (`EXPORT_SIZES` / `CANVAS_SIZE
 |---|---|---|---|
 | **IMAGE** | still (PNG→WebP/JPEG ladder) | still | still |
 | **GIF** | `image/gif` | `image/gif` | `image/gif` (edge may shrink under budget) |
-| **VIDEO** | `video/mp4` | silent `image/gif` | `video/mp4` |
+| **VIDEO**, unmuted **and** source has audio | `video/mp4` | silent `image/gif` | `video/mp4` |
+| **VIDEO**, `mute_source` true **or** no audio stream | `image/gif` | `image/gif` | `image/gif` |
 
 - `meta.mimeTypes.chat|thumbnail|full` match the actual bytes in each slot.
 - `meta.firstFramePng` — still first-frame PNG @ full canvas (never gif/mp4); for host WhatsApp OG.
 - `exports.gif` / `exports.video` are **aliases** for type detection / storyboard:
-  - **VIDEO:** `gif` = thumbnail GIF; `video` = full MP4
+  - **VIDEO with sound:** `gif` = thumbnail GIF; `video` = full MP4
+  - **VIDEO muted or silent:** `gif` = full GIF (same bytes as `exports.full`); no `video` key
   - **GIF:** `gif` = full GIF (same bytes as `exports.full`)
   - **IMAGE:** no `gif` / `video` keys
+- GIF-source stickers stay ≤3 MB and the default 10 s cap. Muted/silent video GIFs use ≤12 MB and the host video duration cap. If that GIF cannot fit 12 MB, encode throws.
 
 ### Prepare before upload (browser)
 
@@ -176,7 +180,7 @@ const { file, kind, width, height, durationMs } = await prepareSourceMedia(picke
 
 **Breaking (0.2):** animated gif/video encode requires a working `bytesResolver` that returns original file bytes. `frameResolver` alone is not enough in Node (no `HTMLVideoElement`). Optional worker deps: `gifenc`, `ffmpeg-static`. Runtime dep `omggif` decodes GIF frames for encode + browser scrub.
 
-When `audio.mute_source === false`, composed mp4 keeps trimmed source audio. No replacement soundtrack mux. New videos default to unmuted.
+When `audio.mute_source === false` and the source has an audio stream, composed mp4 keeps trimmed source audio. No replacement soundtrack mux. New videos default to unmuted. Mute, or a source with no audio, encodes as GIF instead of silent MP4. The editor opens a silent source with `mute_source: true` and hides the Sound tool.
 
 ```ts
 const sheet = await encodePrint(printDoc, bytesResolver, { formats: ["png", "pdf"] });

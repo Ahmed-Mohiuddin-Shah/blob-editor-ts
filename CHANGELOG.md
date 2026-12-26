@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.0
+
+### Encode format matrix
+
+- **Muted or silent video** (`audio.mute_source` true, or the source has no audio stream): chat / thumbnail / full are `image/gif`. `exports.video` is omitted. GIF budget is **≤12 MB** (same ceiling as MP4). Encode fails if it cannot fit 12 MB; it does not fall back to the 3 MB GIF-source cap. Duration follows the host video cap (`maxDurationMs`, typically 20 000).
+- **Unmuted video with an audio stream:** unchanged — thumbnail silent `image/gif`, chat + full `video/mp4`.
+- **GIF-source stickers:** unchanged — 10 s default / ≤3 MB.
+
+### Editor
+
+- A video with no audio track is opened with `mute_source: true`. The Sound tool is hidden so it cannot be unmuted.
+
 ## 0.5.0
 
 ### Fixed

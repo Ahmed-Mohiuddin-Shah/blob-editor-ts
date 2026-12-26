@@ -8,6 +8,7 @@ import {
   isLegacyMask,
   newObjectId,
   removeObject,
+  sniffHasAudioStream,
   type CompositionDocument,
   type ExportAsset,
   type GifFrameCanvas,
@@ -27,6 +28,8 @@ export interface LoadedAsset {
   width: number;
   height: number;
   durationMs: number;
+  /** Video only. False when the source has no audio track. */
+  hasAudio?: boolean;
   /** Missing for masks painted here; they are encoded on export. */
   blob?: Blob;
   dispose: () => void;
@@ -112,7 +115,9 @@ export async function loadAsset(source: AssetSource, maxDurationMs: number): Pro
   const dispose = () => URL.revokeObjectURL(url);
   try {
     if (kind === "video") {
+      const bytes = new Uint8Array(await blob.arrayBuffer());
       const [v, renderVideo] = await Promise.all([decodeVideo(url), decodeVideo(url)]);
+      const sniffed = sniffHasAudioStream(bytes);
       return {
         kind,
         blob,
@@ -121,6 +126,7 @@ export async function loadAsset(source: AssetSource, maxDurationMs: number): Pro
         width: v.videoWidth,
         height: v.videoHeight,
         durationMs: Number.isFinite(v.duration) ? Math.round(v.duration * 1000) : 3000,
+        hasAudio: sniffed ?? true,
         dispose: () => {
           v.pause();
           dispose();

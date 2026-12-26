@@ -14,6 +14,7 @@ import {
   removeObject,
   renderExports,
   renderMaskBlob,
+  setMuteSource,
   validateDocument,
   type CompositionDocument,
   type ExportPayload,
@@ -81,6 +82,10 @@ export function useCompositionEditor(opts: CompositionEditorOptions) {
 
   const start = useCallback(
     (doc: CompositionDocument, loaded: AssetMap) => {
+      const primary = doc.objects.find((o): o is MediaObject => o.type === "media");
+      if (primary?.kind === "video" && loaded[primary.asset_id]?.hasAudio === false) {
+        doc = setMuteSource(doc, true);
+      }
       disposeAll(assetsRef.current);
       putAssets(loaded);
       history.reset(doc);

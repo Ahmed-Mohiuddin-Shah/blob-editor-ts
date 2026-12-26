@@ -9,6 +9,7 @@ export * from "./render.js";
 export * from "./mask.js";
 export * from "./fonts.js";
 export * from "./gif.js";
+export { sniffHasAudioStream } from "./audio-sniff.js";
 export * from "./prepare.js";
 export { encodeGifUnderBudget, downscaleRgba } from "./gif-encode.js";
 // encode is Node-only — import from "blob-editor/encode"

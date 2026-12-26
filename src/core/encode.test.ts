@@ -10,7 +10,8 @@ import { GifReader, GifWriter } from "omggif";
 import { decodeGifBytes, gifFrameAt } from "./gif.js";
 import { encodeGifUnderBudget } from "./gif-encode.js";
 import { encodeComposition, compositionNeedsAnimatedEncode } from "./encode.js";
-import { createFromSource, addText, setTrim, updateTransform } from "./ops.js";
+import { createFromSource, addText, setMuteSource, setTrim, updateTransform } from "./ops.js";
+import { sniffHasAudioStream } from "./audio-sniff.js";
 
 function isPng(bytes: Uint8Array): boolean {
   return (
@@ -65,28 +66,16 @@ function probeMp4DurationMs(bytes: Uint8Array, ffmpeg: string): number {
   }
 }
 
-async function makeColorMp4(durationSec: number): Promise<Uint8Array> {
+async function makeColorMp4(durationSec: number, withAudio = true): Promise<Uint8Array> {
   const ffmpeg = resolveFfmpeg();
   if (!ffmpeg) throw new Error("ffmpeg unavailable");
   const dir = await mkdtemp(join(tmpdir(), "blob-vid-"));
   try {
     const out = join(dir, "t.mp4");
-    const r = spawnSync(
-      ffmpeg,
-      [
-        "-y",
-        "-f",
-        "lavfi",
-        "-i",
-        `color=c=red:s=64x64:d=${durationSec}`,
-        "-pix_fmt",
-        "yuv420p",
-        "-t",
-        String(durationSec),
-        out,
-      ],
-      { encoding: "utf8" },
-    );
+    const args = ["-y", "-f", "lavfi", "-i", `color=c=red:s=64x64:d=${durationSec}`];
+    if (withAudio) args.push("-f", "lavfi", "-i", `sine=f=440:d=${durationSec}`, "-shortest");
+    args.push("-pix_fmt", "yuv420p", "-t", String(durationSec), out);
+    const r = spawnSync(ffmpeg, args, { encoding: "utf8" });
     if (r.status !== 0) throw new Error(`ffmpeg mp4 fixture failed: ${r.stderr}`);
     return new Uint8Array(await readFile(out));
   } finally {
@@ -94,34 +83,28 @@ async function makeColorMp4(durationSec: number): Promise<Uint8Array> {
   }
 }
 
-async function makeTinyMp4(): Promise<Uint8Array> {
+async function makeTinyMp4(withAudio = true): Promise<Uint8Array> {
   const ffmpeg = resolveFfmpeg();
   if (!ffmpeg) throw new Error("ffmpeg unavailable");
   const dir = await mkdtemp(join(tmpdir(), "blob-vid-"));
   try {
     const out = join(dir, "t.mp4");
-    const r = spawnSync(
-      ffmpeg,
-      [
-        "-y",
-        "-f",
-        "lavfi",
-        "-i",
-        "color=c=red:s=64x64:d=0.5",
-        "-f",
-        "lavfi",
-        "-i",
-        "color=c=blue:s=64x64:d=0.5",
-        "-filter_complex",
-        "[0][1]concat=n=2:v=1:a=0",
-        "-pix_fmt",
-        "yuv420p",
-        "-t",
-        "1",
-        out,
-      ],
-      { encoding: "utf8" },
-    );
+    const args = [
+      "-y",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=c=red:s=64x64:d=0.5",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=c=blue:s=64x64:d=0.5",
+    ];
+    if (withAudio) args.push("-f", "lavfi", "-i", "sine=f=440:d=1");
+    args.push("-filter_complex", "[0][1]concat=n=2:v=1:a=0", "-pix_fmt", "yuv420p", "-t", "1");
+    if (withAudio) args.push("-shortest");
+    args.push(out);
+    const r = spawnSync(ffmpeg, args, { encoding: "utf8" });
     if (r.status !== 0) throw new Error(`ffmpeg mp4 fixture failed: ${r.stderr}`);
     return new Uint8Array(await readFile(out));
   } finally {
@@ -384,6 +367,96 @@ describe("encodeComposition", () => {
     );
     expect(result.exports.video).toBeDefined();
     expect(result.exports.video!.byteLength).toBeLessThanOrEqual(12 * 1024 * 1024);
+  }, 30_000);
+
+  it.skipIf(!ffmpeg || !gifencOk)("Video without audio encodes as GIF matrix, no video kind", async () => {
+    const mp4 = await makeTinyMp4(false);
+    expect(sniffHasAudioStream(mp4)).toBe(false);
+    const doc = createFromSource("v1", 64, 64, "#000000", {
+      kind: "video",
+      durationMs: 1000,
+      fps: 4,
+    });
+    expect(doc.audio?.mute_source).toBe(false);
+    const result = await encodeComposition(
+      doc,
+      async () => null,
+      async (id) => (id === "v1" ? mp4 : null),
+    );
+    expect(result.meta.mimeTypes.chat).toBe("image/gif");
+    expect(result.meta.mimeTypes.thumbnail).toBe("image/gif");
+    expect(result.meta.mimeTypes.full).toBe("image/gif");
+    expect(result.meta.mimeTypes.gif).toBe("image/gif");
+    expect(result.meta.mimeTypes.video).toBeUndefined();
+    expect(result.exports.video).toBeUndefined();
+    expect(result.exports.gif).toBeDefined();
+    expect(result.exports.gif!.byteLength).toBeLessThanOrEqual(12 * 1024 * 1024);
+    expect(result.meta.has_audio).toBe(false);
+  });
+
+  it.skipIf(!ffmpeg || !gifencOk)("Muted video with audio encodes as GIF matrix, no video kind", async () => {
+    const mp4 = await makeTinyMp4(true);
+    expect(sniffHasAudioStream(mp4)).toBe(true);
+    let doc = createFromSource("v1", 64, 64, "#000000", {
+      kind: "video",
+      durationMs: 1000,
+      fps: 4,
+    });
+    doc = setMuteSource(doc, true);
+    const result = await encodeComposition(
+      doc,
+      async () => null,
+      async (id) => (id === "v1" ? mp4 : null),
+    );
+    expect(result.meta.mimeTypes.chat).toBe("image/gif");
+    expect(result.meta.mimeTypes.thumbnail).toBe("image/gif");
+    expect(result.meta.mimeTypes.full).toBe("image/gif");
+    expect(result.exports.video).toBeUndefined();
+    expect(result.meta.mimeTypes.video).toBeUndefined();
+    expect(result.exports.gif!.byteLength).toBeLessThanOrEqual(12 * 1024 * 1024);
+    expect(result.meta.has_audio).toBe(false);
+  });
+
+  it.skipIf(!ffmpeg || !gifencOk)("Unmuted video with audio stays MP4 matrix", async () => {
+    const mp4 = await makeTinyMp4(true);
+    const doc = createFromSource("v1", 64, 64, "#000000", {
+      kind: "video",
+      durationMs: 1000,
+      fps: 4,
+    });
+    const result = await encodeComposition(
+      doc,
+      async () => null,
+      async (id) => (id === "v1" ? mp4 : null),
+    );
+    expect(result.meta.mimeTypes.thumbnail).toBe("image/gif");
+    expect(result.meta.mimeTypes.chat).toBe("video/mp4");
+    expect(result.meta.mimeTypes.full).toBe("video/mp4");
+    expect(result.exports.video).toBeDefined();
+    expect(result.meta.has_audio).toBe(true);
+  });
+
+  it.skipIf(!ffmpeg || !gifencOk)("Muted video uses the host duration cap, not the 10s GIF default", async () => {
+    const mp4 = await makeColorMp4(2, false);
+    const doc = createFromSource("v1", 64, 64, "#000000", {
+      kind: "video",
+      durationMs: 11_000,
+      maxDurationMs: 20_000,
+      fps: 2,
+    });
+    await expect(
+      encodeComposition(doc, async () => null, async (id) => (id === "v1" ? mp4 : null)),
+    ).rejects.toThrow(/duration_ms exceeds 10000/);
+    const result = await encodeComposition(
+      doc,
+      async () => null,
+      async (id) => (id === "v1" ? mp4 : null),
+      { maxDurationMs: 20_000 },
+    );
+    expect(result.exports.video).toBeUndefined();
+    expect(result.meta.mimeTypes.full).toBe("image/gif");
+    expect(result.meta.duration_ms).toBeGreaterThanOrEqual(1800);
+    expect(result.meta.duration_ms).toBeLessThanOrEqual(2200);
   }, 30_000);
 
   it.skipIf(!gifencOk)("2s GIF + 10s doc encodes ~2s, not padded", async () => {

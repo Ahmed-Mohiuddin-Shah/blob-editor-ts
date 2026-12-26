@@ -13,6 +13,8 @@ export function resolveMaxDurationMs(override?: number): number {
 export const MAX_STILL_BYTES = 2 * 1024 * 1024;
 export const MAX_GIF_BYTES = 3 * 1024 * 1024;
 export const MAX_VIDEO_BYTES = 12 * 1024 * 1024;
+/** Muted / silent video encodes as GIF; same ceiling as MP4, not the GIF-source cap. */
+export const MAX_MUTED_VIDEO_GIF_BYTES = MAX_VIDEO_BYTES;
 /** Animated GIF encode max edge (stills/video stay at CANVAS_SIZE). */
 export const GIF_ENCODE_MAX_EDGE = 512 as const;
 export const DEFAULT_FPS_GIF = 15 as const;

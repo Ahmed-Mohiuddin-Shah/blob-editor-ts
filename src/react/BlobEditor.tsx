@@ -104,6 +104,7 @@ export function BlobEditor({
 
   const ready = ed.status.state === "ready" && !!doc;
   const isVideo = ed.primary?.kind === "video";
+  const videoHasAudio = !isVideo || (ed.primary != null && ed.assets[ed.primary.asset_id]?.hasAudio !== false);
   const available: Record<ToolId, boolean> = {
     transform: !!selected,
     crop: selected?.type === "media",
@@ -111,7 +112,7 @@ export function BlobEditor({
     text: true,
     image: !isVideo,
     canvas: !isVideo,
-    video: isVideo,
+    video: isVideo && videoHasAudio,
   };
   const active = tool && available[tool] ? tool : null;
 
