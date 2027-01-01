@@ -35,30 +35,25 @@ function canvasFromRgba(w: number, h: number, rgba: Uint8ClampedArray): GifFrame
   return c;
 }
 
+function gifDelaysMs(reader: GifReader): number[] {
+  // centiseconds; 0 → 100ms
+  return Array.from({ length: reader.numFrames() }, (_, i) => Math.max(10, (reader.frameInfo(i).delay || 10) * 10));
+}
+
 /**
- * Decode animated GIF bytes into full composited frames + delays.
- * Disposal handled via scratch buffer (omggif blit).
+ * Composited frames in order, disposal handled (omggif blit).
+ * Every yield is the same buffer: copy it before asking for the next frame.
  */
-export function decodeGifBytes(bytes: Uint8Array, maxDurationMs?: number): DecodedGif {
-  const maxMs = resolveMaxDurationMs(maxDurationMs);
-  const reader = new GifReader(bytes);
+function* compositeFrames(reader: GifReader): Generator<Uint8ClampedArray, void> {
   const w = reader.width;
-  const h = reader.height;
-  const frameCount = reader.numFrames();
-  const frames: GifFrameCanvas[] = [];
-  const delaysMs: number[] = [];
+  const scratch = new Uint8ClampedArray(w * reader.height * 4);
+  const prev = new Uint8ClampedArray(scratch.length);
 
-  const scratch = new Uint8ClampedArray(w * h * 4);
-  const prev = new Uint8ClampedArray(w * h * 4);
-
-  for (let i = 0; i < frameCount; i++) {
+  for (let i = 0; i < reader.numFrames(); i++) {
     const info = reader.frameInfo(i);
-    const delayCs = info.delay || 10; // centiseconds; 0 → 100ms
-    delaysMs.push(Math.max(10, delayCs * 10));
-
     prev.set(scratch);
     reader.decodeAndBlitFrameRGBA(i, scratch);
-    frames.push(canvasFromRgba(w, h, new Uint8ClampedArray(scratch)));
+    yield scratch;
 
     const disposal = info.disposal;
     if (disposal === 2) {
@@ -73,11 +68,64 @@ export function decodeGifBytes(bytes: Uint8Array, maxDurationMs?: number): Decod
       scratch.set(prev);
     }
   }
+}
+
+/** Decode animated GIF bytes into full composited frames + delays. */
+export function decodeGifBytes(bytes: Uint8Array, maxDurationMs?: number): DecodedGif {
+  const maxMs = resolveMaxDurationMs(maxDurationMs);
+  const reader = new GifReader(bytes);
+  const { width, height } = reader;
+  const delaysMs = gifDelaysMs(reader);
+  const frames: GifFrameCanvas[] = [];
+  for (const rgba of compositeFrames(reader)) frames.push(canvasFromRgba(width, height, rgba));
 
   const rawTotal = delaysMs.reduce((a, b) => a + b, 0);
   const totalMs = Math.min(maxMs, Math.max(0, rawTotal));
 
-  return { frames, delaysMs, totalMs, width: w, height: h };
+  return { frames, delaysMs, totalMs, width, height };
+}
+
+/** Like decodeGifBytes + gifFrameAt, but only the latest frame is in memory. Fast when time moves forward. */
+export function openGif(bytes: Uint8Array): { delaysMs: number[]; frameAt: (tMs: number) => GifFrameCanvas } {
+  const reader = new GifReader(bytes);
+  const delaysMs = gifDelaysMs(reader);
+  let steps = compositeFrames(reader);
+  let at = -1;
+  let current: GifFrameCanvas | null = null;
+
+  return {
+    delaysMs,
+    frameAt(tMs) {
+      const want = gifFrameIndexAt(delaysMs, tMs);
+      if (current && want === at) return current;
+      if (want <= at) {
+        steps = compositeFrames(reader);
+        at = -1;
+      }
+      let rgba: Uint8ClampedArray | null = null;
+      while (at < want) {
+        rgba = steps.next().value ?? null;
+        at++;
+      }
+      current = canvasFromRgba(reader.width, reader.height, rgba!);
+      return current;
+    },
+  };
+}
+
+/** Index of the frame shown at a source time (loops within total delay sum). */
+function gifFrameIndexAt(delaysMs: number[], tMs: number): number {
+  if (delaysMs.length === 0) throw new Error("no gif frames");
+  const total = delaysMs.reduce((a, b) => a + b, 0);
+  if (delaysMs.length === 1 || total <= 0) return 0;
+  let t = tMs % total;
+  if (t < 0) t += total;
+  let acc = 0;
+  for (let i = 0; i < delaysMs.length; i++) {
+    acc += delaysMs[i]!;
+    if (t < acc) return i;
+  }
+  return delaysMs.length - 1;
 }
 
 /** Pick frame for source time (loops within total delay sum). */

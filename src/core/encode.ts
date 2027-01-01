@@ -26,8 +26,9 @@ import {
   type MediaObject,
 } from "./types.js";
 import { renderFrame, renderMaskBlob } from "./render.js";
-import { decodeGifBytes, gifFrameAt, type GifFrameCanvas } from "./gif.js";
-import { encodeGifUnderBudget } from "./gif-encode.js";
+import { FrameStore } from "./frame-store.js";
+import { openGif } from "./gif.js";
+import { downscaleRgba, encodeGifFromSource } from "./gif-encode.js";
 import { keepDurationMs, mapCompToSource } from "./timing.js";
 
 const require = createRequire(import.meta.url);
@@ -217,8 +218,7 @@ async function loadPngBytes(bytes: Uint8Array): Promise<CanvasImageSource> {
 
 type GifSource = {
   kind: "gif";
-  frames: GifFrameCanvas[];
-  delaysMs: number[];
+  gif: ReturnType<typeof openGif>;
   keep: MediaObject["keep"];
 };
 
@@ -226,9 +226,10 @@ type VideoSource = {
   kind: "video";
   path: string;
   keep: MediaObject["keep"];
-  cache: Map<number, CanvasImageSource>;
   durationSec: number | null;
+  /** The only decoded frame in memory; time moves forward, so older ones are never drawn again. */
   lastGood: CanvasImageSource | null;
+  lastGoodMs: number | null;
 };
 
 type AnimatedSource = GifSource | VideoSource;
@@ -302,7 +303,6 @@ async function extractVideoFrame(
   }
 
   if (src.lastGood) return src.lastGood;
-  for (const frame of src.cache.values()) return frame;
 
   throw new Error(`extractVideoFrame: no PNG for seek ${sourceMs}ms (${outPng})`);
 }
@@ -323,13 +323,7 @@ async function loadAnimatedSources(
       );
     }
     if (obj.kind === "gif") {
-      const decoded = decodeGifBytes(bytes);
-      map.set(obj.asset_id, {
-        kind: "gif",
-        frames: decoded.frames,
-        delaysMs: decoded.delaysMs,
-        keep: obj.keep,
-      });
+      map.set(obj.asset_id, { kind: "gif", gif: openGif(bytes), keep: obj.keep });
     } else {
       const ext = bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70 ? "mp4" : "bin";
       const path = join(workDir, `src_${obj.asset_id}.${ext}`);
@@ -338,9 +332,9 @@ async function loadAnimatedSources(
         kind: "video",
         path,
         keep: obj.keep,
-        cache: new Map(),
         durationSec: null,
         lastGood: null,
+        lastGoodMs: null,
       });
     }
   }
@@ -358,17 +352,16 @@ async function frameAt(
   if (sourceT == null) return null;
 
   if (src.kind === "gif") {
-    const total = src.delaysMs.reduce((a, b) => a + b, 0);
-    const t = total > 0 ? Math.min(sourceT, Math.max(0, total - 1)) : 0;
-    return gifFrameAt(src.frames, src.delaysMs, t);
+    const total = src.gif.delaysMs.reduce((a, b) => a + b, 0);
+    return src.gif.frameAt(total > 0 ? Math.min(sourceT, Math.max(0, total - 1)) : 0);
   }
 
   const key = Math.round(sourceT);
-  const hit = src.cache.get(key);
-  if (hit) return hit;
+  if (src.lastGood && src.lastGoodMs === key) return src.lastGood;
   const outPng = join(workDir, `v_${assetId}_${key}.png`);
   const frame = await extractVideoFrame(src, sourceT, outPng, ffmpeg);
-  src.cache.set(key, frame);
+  src.lastGoodMs = key;
+  await rm(outPng, { force: true });
   return frame;
 }
 
@@ -383,7 +376,7 @@ async function primarySourceSpanMs(
   if (!src) return null;
   let span: number;
   if (src.kind === "gif") {
-    span = src.delaysMs.reduce((a, b) => a + b, 0);
+    span = src.gif.delaysMs.reduce((a, b) => a + b, 0);
   } else {
     if (src.durationSec == null) src.durationSec = await probeDurationSec(src.path, ffmpeg);
     span = src.durationSec != null && src.durationSec > 0 ? src.durationSec * 1000 : Number.POSITIVE_INFINITY;
@@ -614,7 +607,9 @@ export async function encodeComposition(
 
     if (duration > 0 && animatedNeeded) {
       const frameCount = Math.max(1, Math.ceil((duration / 1000) * fps));
-      const rgbaFrames: { data: Uint8Array; width: number; height: number }[] = [];
+      const asMp4 = await encodeVideoAsMp4(doc, animated, ffmpeg);
+      const gifEdges = asMp4 ? [EXPORT_SIZES.thumbnail] : [EXPORT_SIZES.chat, EXPORT_SIZES.thumbnail, CANVAS_SIZE];
+      const stores = new Map(gifEdges.map((edge) => [edge as number, new FrameStore(workDir, `g${edge}`)]));
 
       for (let i = 0; i < frameCount; i++) {
         // Prefer last frame not exactly on duration (exclusive trim / EOF)
@@ -628,22 +623,20 @@ export async function encodeComposition(
           | null;
         if (!ctx) throw new Error("2d context unavailable");
         const id = ctx.getImageData(0, 0, CANVAS_SIZE, CANVAS_SIZE);
-        rgbaFrames.push({ data: new Uint8Array(id.data.buffer.slice(0)), width: CANVAS_SIZE, height: CANVAS_SIZE });
-        await writeFile(join(workDir, `f${String(i).padStart(5, "0")}.png`), await canvasToPngBytes(canvas));
+        const full = { data: new Uint8Array(id.data.buffer), width: CANVAS_SIZE, height: CANVAS_SIZE };
+        for (const [edge, store] of stores) await store.add(downscaleRgba(full, edge));
+        if (asMp4) {
+          await writeFile(join(workDir, `f${String(i).padStart(5, "0")}.png`), await canvasToPngBytes(canvas));
+        }
       }
 
       const delayCs = Math.max(1, Math.round(100 / fps));
       const durationSec = frameCount / fps;
-      const asMp4 = await encodeVideoAsMp4(doc, animated, ffmpeg);
+      const gifAt = (edge: number, maxBytes?: number) => encodeGifFromSource(stores.get(edge)!, delayCs, maxBytes);
 
       if (asMp4) {
         // Matrix: thumb GIF @256, chat+full MP4 @128/1024
-        const thumbGif = await encodeGifUnderBudget(
-          rgbaFrames,
-          delayCs,
-          undefined,
-          EXPORT_SIZES.thumbnail,
-        );
+        const thumbGif = await gifAt(EXPORT_SIZES.thumbnail);
         exports.thumbnail = thumbGif;
         mimeTypes.thumbnail = "image/gif";
         exports.gif = thumbGif;
@@ -683,11 +676,9 @@ export async function encodeComposition(
       } else if (needsGif(doc) || needsVideo(doc)) {
         // GIF source: ≤3MB. Muted / silent video: ≤12MB. Fail rather than fall back to 3MB.
         const gifBudget = needsVideo(doc) ? MAX_MUTED_VIDEO_GIF_BYTES : MAX_GIF_BYTES;
-        const [chatGif, thumbGif, fullGif] = await Promise.all([
-          encodeGifUnderBudget(rgbaFrames, delayCs, gifBudget, EXPORT_SIZES.chat),
-          encodeGifUnderBudget(rgbaFrames, delayCs, gifBudget, EXPORT_SIZES.thumbnail),
-          encodeGifUnderBudget(rgbaFrames, delayCs, gifBudget, CANVAS_SIZE),
-        ]);
+        const chatGif = await gifAt(EXPORT_SIZES.chat, gifBudget);
+        const thumbGif = await gifAt(EXPORT_SIZES.thumbnail, gifBudget);
+        const fullGif = await gifAt(CANVAS_SIZE, gifBudget);
         exports.chat = chatGif;
         mimeTypes.chat = "image/gif";
         exports.thumbnail = thumbGif;

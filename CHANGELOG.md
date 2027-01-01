@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.1
+
+### Fixed
+
+- `encodeComposition` no longer runs out of memory on long videos. Frames are kept on disk and read one at a time, so memory use no longer grows with the length of the video. The files it makes are unchanged.
+- A GIF attempt stops as soon as it is over its size limit, instead of being built to the end.
+- GIF encoding lets timers and network messages through between frames, so a host can keep a job's lease alive.
+
 ## 0.6.0
 
 ### Encode format matrix
