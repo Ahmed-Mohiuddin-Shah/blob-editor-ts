@@ -153,7 +153,8 @@ describe("temp files", () => {
       clearInterval(timer);
     }
     expect(ticks).toBeGreaterThan(10);
-    expect(most).toBe(1);
+    // Often 0: a frame can come and go between two checks. Kept frames would add up.
+    expect(most).toBeLessThanOrEqual(1);
     expect(readdirSync(dir)).toEqual([]);
   }, 60_000);
 
