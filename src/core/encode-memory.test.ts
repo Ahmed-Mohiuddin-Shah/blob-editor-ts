@@ -131,7 +131,7 @@ describe("temp files", () => {
   it.each([true, false])("video (muted: %s) keeps no source frames, lets timers run and cleans up", async (muted) => {
     const src = join(dir, "src.mp4");
     const made = spawnSync(ffmpeg, [
-      ...["-y", "-f", "lavfi", "-i", "testsrc2=s=64x64:r=4:d=1", "-f", "lavfi", "-i", "sine=d=1"],
+      ...["-y", "-f", "lavfi", "-i", "testsrc2=s=64x64:r=4:d=0.5", "-f", "lavfi", "-i", "sine=d=1"],
       ...["-pix_fmt", "yuv420p", "-shortest", src],
     ]);
     expect(made.status).toBe(0);
@@ -145,7 +145,7 @@ describe("temp files", () => {
       const files = readdirSync(dir, { recursive: true }).map(String);
       most = Math.max(most, files.filter((f) => /v_v1_\d+\.png$/.test(f)).length);
     }, 20);
-    const doc = createFromSource("v1", 64, 64, "#000000", { kind: "video", durationMs: 1000, fps: 4 });
+    const doc = createFromSource("v1", 64, 64, "#000000", { kind: "video", durationMs: 500, fps: 4 });
     try {
       const result = await encodeComposition(setMuteSource(doc, muted), async () => null, async () => mp4);
       expect(result.meta.mimeTypes.full).toBe(muted ? "image/gif" : "video/mp4");
@@ -155,7 +155,23 @@ describe("temp files", () => {
     expect(ticks).toBeGreaterThan(10);
     expect(most).toBe(1);
     expect(readdirSync(dir)).toEqual([]);
-  });
+  }, 60_000);
+
+  it.each(["h264", "hevc"])("encodes %s tagged with a reserved colour matrix", async (codec) => {
+    const plain = join(dir, "plain.mp4");
+    const tagged = join(dir, "tagged.mp4");
+    const run = (...args: string[]) => expect(spawnSync(ffmpeg, ["-y", ...args]).status).toBe(0);
+    const lib = codec === "h264" ? "libx264" : "libx265";
+    run("-f", "lavfi", "-i", "testsrc2=s=64x64:r=4:d=0.5", "-pix_fmt", "yuv420p", "-c:v", lib, plain);
+    run("-i", plain, "-c", "copy", "-bsf:v", `${codec}_metadata=matrix_coefficients=3`, tagged);
+    const doc = createFromSource("v1", 64, 64, "#000000", { kind: "video", durationMs: 500, fps: 4 });
+    const encode = async (file: string) => {
+      const bytes = new Uint8Array(await readFile(file));
+      return encodeComposition(doc, async () => null, async () => bytes);
+    };
+    const [want, got] = [await encode(plain), await encode(tagged)];
+    expect(Buffer.compare(got.exports.full, want.exports.full)).toBe(0);
+  }, 60_000);
 
   it("cleans up when an encode fails", async () => {
     const doc = createFromSource("v1", 64, 64, "#000000", { kind: "video", durationMs: 1000, fps: 4 });

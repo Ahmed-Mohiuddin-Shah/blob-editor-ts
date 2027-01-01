@@ -183,6 +183,16 @@ async function probeDurationSec(videoPath: string, ffmpeg: string): Promise<numb
   return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
 }
 
+/**
+ * Some apps write "reserved" as the colour matrix. Players ignore it, but FFmpeg
+ * refuses to convert such frames. Input options that read it as "not specified".
+ */
+async function colourFixArgs(videoPath: string, ffmpeg: string): Promise<string[]> {
+  const { stderr } = await runFfmpegCapture(["-i", videoPath], ffmpeg);
+  const codec = /Video: (h264|hevc)\b[^\n]*\((?:tv|pc), reserved\b/.exec(stderr)?.[1];
+  return codec ? ["-bsf:v", `${codec}_metadata=matrix_coefficients=2`] : [];
+}
+
 async function probeHasAudioStream(videoPath: string, ffmpeg: string): Promise<boolean> {
   const { stderr } = await runFfmpegCapture(["-i", videoPath], ffmpeg);
   return /Stream #\d+:\d+.*Audio:/.test(stderr);
@@ -225,6 +235,8 @@ type GifSource = {
 type VideoSource = {
   kind: "video";
   path: string;
+  /** FFmpeg options that must come before `-i path` when decoding pictures. */
+  inputArgs: string[];
   keep: MediaObject["keep"];
   durationSec: number | null;
   /** The only decoded frame in memory; time moves forward, so older ones are never drawn again. */
@@ -275,7 +287,7 @@ async function extractVideoFrame(
     // 1) Fast input seek
     try {
       await runFfmpeg(
-        ["-y", "-ss", String(seekSec), "-i", src.path, "-frames:v", "1", "-q:v", "2", outPng],
+        ["-y", ...src.inputArgs, "-ss", String(seekSec), "-i", src.path, "-frames:v", "1", "-q:v", "2", outPng],
         ffmpeg,
       );
       if (await pngExistsNonEmpty(outPng)) {
@@ -290,7 +302,7 @@ async function extractVideoFrame(
     // 2) Accurate seek (-ss after -i)
     try {
       await runFfmpeg(
-        ["-y", "-i", src.path, "-ss", String(seekSec), "-frames:v", "1", "-q:v", "2", outPng],
+        ["-y", ...src.inputArgs, "-i", src.path, "-ss", String(seekSec), "-frames:v", "1", "-q:v", "2", outPng],
         ffmpeg,
       );
       if (await pngExistsNonEmpty(outPng)) {
@@ -314,6 +326,7 @@ async function loadAnimatedSources(
   doc: CompositionDocument,
   bytesResolver: AssetBytesResolver,
   workDir: string,
+  ffmpeg: string,
 ): Promise<Map<string, AnimatedSource>> {
   const map = new Map<string, AnimatedSource>();
   const media = doc.objects.filter((o): o is MediaObject => o.type === "media" && (o.kind === "gif" || o.kind === "video"));
@@ -334,6 +347,7 @@ async function loadAnimatedSources(
       map.set(obj.asset_id, {
         kind: "video",
         path,
+        inputArgs: await colourFixArgs(path, ffmpeg),
         keep: obj.keep,
         durationSec: null,
         lastGood: null,
@@ -565,7 +579,7 @@ export async function encodeComposition(
   try {
     const animated =
       animatedNeeded && bytesResolver
-        ? await loadAnimatedSources(doc, bytesResolver, workDir)
+        ? await loadAnimatedSources(doc, bytesResolver, workDir, ffmpeg)
         : new Map<string, AnimatedSource>();
 
     const overlays0 = await buildOverlays(animated, 0, workDir, ffmpeg);
