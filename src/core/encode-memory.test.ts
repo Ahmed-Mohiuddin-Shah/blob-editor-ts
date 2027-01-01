@@ -161,7 +161,7 @@ describe("temp files", () => {
     const doc = createFromSource("v1", 64, 64, "#000000", { kind: "video", durationMs: 1000, fps: 4 });
     await expect(
       encodeComposition(doc, async () => null, async () => new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])),
-    ).rejects.toThrow();
+    ).rejects.toThrow(/Could not read a picture from the video at 0 ms: ffmpeg exit \d+: .*Invalid data/);
     expect(readdirSync(dir)).toEqual([]);
   });
 });

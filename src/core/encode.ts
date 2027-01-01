@@ -147,12 +147,12 @@ function needsGifExport(doc: CompositionDocument): boolean {
   return needsGif(doc) || needsVideo(doc);
 }
 
-function runFfmpeg(args: string[], ffmpegPath: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const p = spawn(ffmpegPath, args, { stdio: "ignore" });
-    p.on("error", reject);
-    p.on("close", (code: number | null) => (code === 0 ? resolve() : reject(new Error(`ffmpeg exit ${code}`))));
-  });
+/** Rejects with what FFmpeg itself says went wrong. */
+async function runFfmpeg(args: string[], ffmpegPath: string): Promise<void> {
+  const { code, stderr } = await runFfmpegCapture(["-hide_banner", "-loglevel", "error", ...args], ffmpegPath);
+  if (code === 0) return;
+  const reason = stderr.trim().split("\n").slice(0, 3).join("; ").slice(0, 400);
+  throw new Error(`ffmpeg exit ${code}${reason ? `: ${reason}` : ""}`);
 }
 
 /** Capture stderr (for duration probe). */
@@ -266,6 +266,7 @@ async function extractVideoFrame(
   attempts.push(0);
 
   const seen = new Set<string>();
+  let reason: string | null = null;
   for (const seekSec of attempts) {
     const key = seekSec.toFixed(4);
     if (seen.has(key)) continue;
@@ -282,8 +283,8 @@ async function extractVideoFrame(
         src.lastGood = frame;
         return frame;
       }
-    } catch {
-      /* try accurate */
+    } catch (err) {
+      reason ??= err instanceof Error ? err.message : String(err); // then try accurate
     }
 
     // 2) Accurate seek (-ss after -i)
@@ -304,7 +305,9 @@ async function extractVideoFrame(
 
   if (src.lastGood) return src.lastGood;
 
-  throw new Error(`extractVideoFrame: no PNG for seek ${sourceMs}ms (${outPng})`);
+  throw new Error(
+    `Could not read a picture from the video at ${Math.round(sourceMs)} ms: ${reason ?? "it has no frame there"}`,
+  );
 }
 
 async function loadAnimatedSources(
